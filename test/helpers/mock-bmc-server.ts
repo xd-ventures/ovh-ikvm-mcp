@@ -53,11 +53,19 @@ export interface MockBmcServerOptions {
 	rejectValidation?: boolean;
 	/** Simulate a transient firmware login page returned with HTTP 200. */
 	invalidFirstDecoder?: boolean;
+	/** Serve this decoder source instead of the default fixture. */
+	decoder?: string;
+	/**
+	 * Resume video right after validation, so a frame is in flight when the BMC answers the power
+	 * status request. Its first fragment precedes the reply and the rest follows it.
+	 */
+	videoBeforeFullScreen?: boolean;
 }
 
 export class MockBmcServer {
 	private server: BunServer | null = null;
-	private decoderRequests = 0;
+	/** Number of decoder downloads served with status 200. */
+	decoderRequests = 0;
 	private readonly options: MockBmcServerOptions;
 	readonly width: number;
 	readonly height: number;
@@ -187,7 +195,7 @@ window.location.href = "/viewer.html";
 		if (this.options.invalidFirstDecoder && this.decoderRequests === 1) {
 			return new Response("<html>Session expired</html>");
 		}
-		return new Response(MOCK_DECODER_JS, {
+		return new Response(this.options.decoder ?? MOCK_DECODER_JS, {
 			headers: { "Content-Type": "application/javascript" },
 		});
 	}
@@ -248,6 +256,8 @@ window.location.href = "/viewer.html";
 		view.setUint8(8, reject ? 0 : 1);
 		view.setUint8(9, 0);
 		ws.send(buf);
+		if (!reject && this.options.videoBeforeFullScreen)
+			ws.send(this.videoMessage(this.buildAst2500VideoPacket([1, 2, 3], 84).subarray(0, 92)));
 	}
 
 	private sendPowerStatus(ws: ServerWebSocket): void {
@@ -257,38 +267,46 @@ window.location.href = "/viewer.html";
 		view.setUint32(2, 0, true);
 		view.setUint16(6, 1, true);
 		ws.send(buf);
+		if (this.options.videoBeforeFullScreen) {
+			const rest = this.buildAst2500VideoPacket([1, 2, 3], 84).subarray(90);
+			rest.set([1, 0]);
+			ws.send(this.videoMessage(rest));
+		}
 	}
 
 	private sendVideoFrame(ws: ServerWebSocket): void {
 		const delay = this.options.frameDelay ?? 10;
 
 		setTimeout(() => {
-			// Build an AST2500-format video frame
-			const videoPacket = this.buildAst2500VideoPacket();
-
-			// Wrap in CMD_VIDEO_PACKETS IVTP message
-			const buf = new ArrayBuffer(IVTP.HDR_SIZE + videoPacket.length);
-			const view = new DataView(buf);
-			view.setUint16(0, IVTP.CMD_VIDEO_PACKETS, true);
-			view.setUint32(2, videoPacket.length, true);
-			view.setUint16(6, 0, true);
-			new Uint8Array(buf, IVTP.HDR_SIZE).set(videoPacket);
-			ws.send(buf);
+			ws.send(this.videoMessage(this.buildAst2500VideoPacket()));
 		}, delay);
+	}
+
+	/** Wrap a video fragment in a CMD_VIDEO_PACKETS IVTP message. */
+	private videoMessage(videoPacket: Uint8Array): ArrayBuffer {
+		const buf = new ArrayBuffer(IVTP.HDR_SIZE + videoPacket.length);
+		const view = new DataView(buf);
+		view.setUint16(0, IVTP.CMD_VIDEO_PACKETS, true);
+		view.setUint32(2, videoPacket.length, true);
+		view.setUint16(6, 0, true);
+		new Uint8Array(buf, IVTP.HDR_SIZE).set(videoPacket);
+		return buf;
 	}
 
 	/**
 	 * Build a minimal AST2500-format video packet:
-	 * fragment(2) + header(86) + compressed_data(8)
+	 * fragment(2) + header(86) + compressed_data(8 or more)
 	 *
 	 * Test payload contains an end marker followed by the expected RGBA color.
 	 */
-	private buildAst2500VideoPacket(): Uint8Array {
+	private buildAst2500VideoPacket(
+		color = this.options.fillColor ?? [16, 32, 64],
+		compressedSize = 8, // 2 x Int32 minimum for bit reader init
+	): Uint8Array {
 		const { width, height } = this;
 		const HEADER_LEN = 86;
-		const COMPRESSED_SIZE = 8; // 2 x Int32 minimum for bit reader init
 		const FRAG_SIZE = 2;
-		const totalSize = FRAG_SIZE + HEADER_LEN + COMPRESSED_SIZE;
+		const totalSize = FRAG_SIZE + HEADER_LEN + compressedSize;
 
 		const packet = new Uint8Array(totalSize);
 		const dv = new DataView(packet.buffer);
@@ -315,11 +333,11 @@ window.location.href = "/viewer.html";
 		dv.setUint32(hdrOff + 49, numMB, true); // NumberOfMB
 		dv.setUint8(hdrOff + 53, 0); // RC4Enable
 		dv.setUint8(hdrOff + 55, 0); // Mode420 (YUV444)
-		dv.setUint32(hdrOff + 69, COMPRESSED_SIZE, true); // CompressData.CompressSize
+		dv.setUint32(hdrOff + 69, compressedSize, true); // CompressData.CompressSize
 
 		const dataOff = FRAG_SIZE + HEADER_LEN;
 		dv.setUint32(dataOff, 0x90000000, true);
-		packet.set([...(this.options.fillColor ?? [16, 32, 64]), 255], dataOff + 4);
+		packet.set([...color, 255], dataOff + 4);
 		return packet;
 	}
 }
@@ -329,6 +347,8 @@ window.location.href = "/viewer.html";
  *
  * Uses `delete` on a variable to test non-strict mode compatibility
  * (the real decoder does this). The fixture reads color from the received frame.
+ * Like the firmware file, it allocates the YUV history, reports errors through
+ * postMessage and ends with the scaffolding of a Web Worker.
  */
 const MOCK_DECODER_JS = `
 var temp = 1;
@@ -337,6 +357,7 @@ delete temp;
 var Decoder = function() {
 	this.imageBuffer = null;
 	this.m_decodeBuf = null;
+	this.previousYUVData = new Int32Array(4 * 1600 * 1200);
 };
 
 Decoder.prototype.setImageBuffer = function(imageBuffer) {
@@ -345,8 +366,31 @@ Decoder.prototype.setImageBuffer = function(imageBuffer) {
 };
 
 Decoder.prototype.decode = function(header, buffer) {
-	if (header.SourceModeInfo.X !== this.imageBuffer.width || header.CompressData.CompressSize !== 8 ||
-     (buffer[0] >>> 0) !== 0x90000000) throw Error("Invalid test frame");
- new Uint32Array(this.m_decodeBuf.buffer).fill(buffer[1]);
+	try {
+		if (header.SourceModeInfo.X !== this.imageBuffer.width || header.CompressData.CompressSize !== 8 ||
+		    (buffer[0] >>> 0) !== 0x90000000) throw Error("Invalid test frame");
+		new Uint32Array(this.m_decodeBuf.buffer).fill(buffer[1]);
+	} catch (e) {
+		stack_trace(e);
+	}
 };
+
+var dec = new Decoder();
+self.queue = [];
+self.addEventListener('message', function(event) {
+	self.queue.push(event.data);
+	decompress();
+});
+
+function decompress() {
+	while (self.queue.length) dec.decode(self.queue[0].header, self.queue.shift().buffer);
+	self.postMessage({ cmd: 'draw' });
+	setTimeout(decompress, 1);
+}
+
+function stack_trace(e) {
+	self.postMessage({ cmd: 'exception', ex: e.stack });
+}
+
+decompress();
 `;

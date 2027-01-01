@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
-import { checkDimensions } from "../console/types.js";
+import { validDimensions } from "../console/types.js";
 import { ConsoleError } from "../shared/errors.js";
 import type { BmcSession } from "./types.js";
 
@@ -85,7 +85,11 @@ export interface VideoFrame {
 	readonly compressed: ArrayBuffer;
 }
 
-/** Each fragment starts with a 2-byte index. Only the first has an AST header. */
+/**
+ * Each fragment starts with a 2-byte index. Only the first has an AST header. The BMC may already
+ * be streaming when the client asks for a full screen, so fragments before a valid header are
+ * skipped, such as the rest of a frame that was in flight.
+ */
 export class FrameReader {
 	private frame?: VideoFrame;
 	private received = 0;
@@ -94,30 +98,34 @@ export class FrameReader {
 		const fragment = payload.subarray(2);
 		let data = fragment;
 		if (!this.frame) {
-			// CompressSize at offset 69 is the last field used by this decoder.
-			if (fragment.length < 73) throw new ConsoleError("Invalid AST2500 header");
-			const length = fragment.readUInt16LE(2);
-			if (length < 73 || length > fragment.length)
-				throw new ConsoleError("Invalid AST2500 header length");
-			const width = fragment.readUInt16LE(4);
-			const height = fragment.readUInt16LE(6);
-			checkDimensions(width, height);
-			const size = fragment.readUInt32LE(69);
-			if (!size || size > MAX_FRAME_BYTES) throw new ConsoleError("Invalid compressed frame size");
-			this.frame = {
-				width,
-				height,
-				headerBytes: Buffer.from(fragment.subarray(0, length)),
-				compressed: new ArrayBuffer(size),
-			};
-			data = fragment.subarray(length);
-		} else if (!data.length) throw new ConsoleError("Invalid empty video fragment");
+			this.frame = frameStart(fragment);
+			if (!this.frame) return undefined;
+			data = fragment.subarray(this.frame.headerBytes.length);
+		}
 		const target = new Uint8Array(this.frame.compressed);
 		const bytes = data.subarray(0, target.length - this.received);
 		target.set(bytes, this.received);
 		this.received += bytes.length;
 		if (this.received === target.length) return this.frame;
 	}
+}
+
+/** Validate every declared size before allocating the frame. */
+function frameStart(fragment: Buffer): VideoFrame | undefined {
+	// CompressSize at offset 69 is the last field used by this decoder.
+	if (fragment.length < 73) return undefined;
+	const length = fragment.readUInt16LE(2);
+	const width = fragment.readUInt16LE(4);
+	const height = fragment.readUInt16LE(6);
+	const size = fragment.readUInt32LE(69);
+	if (length < 73 || length > fragment.length || !validDimensions(width, height)) return undefined;
+	if (!size || size > MAX_FRAME_BYTES) return undefined;
+	return {
+		width,
+		height,
+		headerBytes: Buffer.from(fragment.subarray(0, length)),
+		compressed: new ArrayBuffer(size),
+	};
 }
 
 export function videoInfo(frame: VideoFrame): object {

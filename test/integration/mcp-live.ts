@@ -40,6 +40,7 @@ describe("Live OVH console", () => {
 	it.each([true, false])(
 		"returns a readable PNG (raw=%s)",
 		async (raw) => {
+			const started = performance.now();
 			const result = await client.callTool(
 				{ name: "get_screenshot", arguments: { serverId, raw } },
 				undefined,
@@ -51,6 +52,9 @@ describe("Live OVH console", () => {
 			const png = PNG.sync.read(Buffer.from(image.data, "base64"));
 			expect(png.width).toBeGreaterThan(0);
 			expect(png.height).toBeGreaterThan(0);
+			// Covers the OVH task, the BMC session and decoding, which is budgeted by frame size.
+			const elapsed = Math.round(performance.now() - started);
+			console.log(`get_screenshot raw=${raw}: ${png.width}x${png.height} in ${elapsed} ms`);
 		},
 		210_000,
 	);

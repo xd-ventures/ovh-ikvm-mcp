@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { ConsoleError } from "../../src/shared/errors.js";
 import { RfbClient } from "../../src/vnc/rfb-client.js";
 import { TestVncServer } from "../helpers/vnc-server.js";
 
@@ -143,10 +144,57 @@ it.each(["003", "007", "008"])(
 			});
 			try {
 				expect((await client.connect()).width).toBe(8);
+				expect(server.clientVersions).toEqual([`RFB 003.${version}\n`]);
 			} finally {
 				client.disconnect();
 				server.stop();
 			}
+		}
+	},
+);
+
+it.each([
+	["003.889", "RFB 003.008\n"],
+	["005.000", "RFB 003.008\n"],
+	["003.006", "RFB 003.003\n"],
+])(
+	"answers an RFB %s banner with the highest version both sides support",
+	async (banner, reply) => {
+		for (const security of ["none", "vnc-auth"] as const) {
+			const server = new TestVncServer({
+				width: 8,
+				height: 8,
+				rfbVersion: `RFB ${banner}\n`,
+				security,
+			});
+			const client = new RfbClient(server.start(), {
+				password: security === "none" ? undefined : "testpass",
+				readTimeout: 500,
+			});
+			try {
+				expect((await client.connect()).width).toBe(8);
+				expect(server.clientVersions).toEqual([reply]);
+			} finally {
+				client.disconnect();
+				server.stop();
+			}
+		}
+	},
+);
+
+it.each(["RFB 003.002\n", "RFB 002.009\n", "RFB 003.00A\n"])(
+	"rejects the unsupported banner %j",
+	async (banner) => {
+		const server = new TestVncServer({ width: 8, height: 8, rfbVersion: banner });
+		const client = new RfbClient(server.start(), { readTimeout: 500 });
+		try {
+			const error = await client.connect().catch((failure: unknown) => failure);
+			expect(error).toBeInstanceOf(ConsoleError);
+			expect(String(error)).toContain("Unsupported RFB version");
+			expect(server.clientVersions).toEqual([]);
+		} finally {
+			client.disconnect();
+			server.stop();
 		}
 	},
 );
@@ -196,6 +244,21 @@ it("skips colour map, bell and clipboard messages before consuming a frame", asy
 		server.stop();
 	}
 });
+
+it("receives a full HD Raw update split into 1 KiB WebSocket messages", async () => {
+	const server = new TestVncServer({ width: 1920, height: 1080, messageBytes: 1024 });
+	const client = new RfbClient(server.start());
+	try {
+		await client.connect();
+		const frame = await client.capture();
+		expect(frame.pixels.length).toBe(1920 * 1080 * 4);
+		expect([...frame.pixels.subarray(-4)]).toEqual([0, 128, 255, 255]);
+	} finally {
+		client.disconnect();
+		server.stop();
+	}
+});
+
 it("rejects a rectangle outside the negotiated screen", async () => {
 	const server = new TestVncServer({
 		width: 8,

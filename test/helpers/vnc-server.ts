@@ -17,6 +17,8 @@ import {
 interface WsData {
 	state: string;
 	serverFormat: PixelFormat;
+	/** Version the client replied with. It selects the handshake. */
+	version: string;
 }
 
 type Ws = ServerWebSocket<WsData>;
@@ -35,6 +37,8 @@ export interface TestVncServerOptions {
 	/** RFB protocol version to advertise */
 	rfbVersion?: string;
 	beforeUpdate?: Uint8Array;
+	/** Split each framebuffer update into WebSocket messages of at most this many bytes. */
+	messageBytes?: number;
 }
 
 export class TestVncServer {
@@ -43,6 +47,8 @@ export class TestVncServer {
 	readonly height: number;
 	private readonly options: TestVncServerOptions;
 	private readonly pixelData: Uint8Array;
+	/** Protocol versions sent by clients, in connection order. */
+	readonly clientVersions: string[] = [];
 
 	constructor(options: TestVncServerOptions = {}) {
 		this.options = options;
@@ -70,7 +76,7 @@ export class TestVncServer {
 			fetch(req, server) {
 				if (
 					server.upgrade(req, {
-						data: { state: "", serverFormat: PIXEL_FORMAT_RGBA },
+						data: { state: "", serverFormat: PIXEL_FORMAT_RGBA, version: "" },
 					})
 				) {
 					return;
@@ -139,9 +145,11 @@ export class TestVncServer {
 		}
 	}
 
-	private handleVersion(ws: Ws, _data: Uint8Array): void {
+	private handleVersion(ws: Ws, data: Uint8Array): void {
+		ws.data.version = new TextDecoder().decode(data);
+		this.clientVersions.push(ws.data.version);
 		const type = this.options.security === "vnc-auth" ? SecurityType.VncAuth : SecurityType.None;
-		if (this.options.rfbVersion === "RFB 003.003\n") {
+		if (ws.data.version === "RFB 003.003\n") {
 			ws.send(new Uint8Array([0, 0, 0, type]));
 			this.handleSecurityChoice(ws, new Uint8Array([type]));
 		} else {
@@ -155,8 +163,7 @@ export class TestVncServer {
 			ws.send(Uint8Array.from({ length: 16 }, (_, i) => i));
 			ws.data.state = "vnc-auth";
 		} else {
-			if (!this.options.rfbVersion || this.options.rfbVersion === "RFB 003.008\n")
-				ws.send(new Uint8Array(4));
+			if (ws.data.version === "RFB 003.008\n") ws.send(new Uint8Array(4));
 			ws.data.state = "init";
 		}
 	}
@@ -297,6 +304,8 @@ export class TestVncServer {
 		full.set(header, 0);
 		full.set(rectHeader, header.length);
 		full.set(pixelData, header.length + rectHeader.length);
-		ws.send(full);
+		const step = this.options.messageBytes ?? full.length;
+		for (let offset = 0; offset < full.length; offset += step)
+			ws.send(full.subarray(offset, offset + step));
 	}
 }
