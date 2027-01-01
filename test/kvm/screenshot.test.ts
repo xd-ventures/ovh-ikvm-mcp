@@ -245,6 +245,22 @@ Decoder.prototype.decode = function() { throw new Error("partial frame"); };`,
 		}
 	});
 
+	it("ignores the rest of a frame that was in flight before the full-screen request", async () => {
+		const bmc = new MockBmcServer({
+			width: 8,
+			height: 8,
+			fillColor: [9, 8, 7],
+			videoBeforeFullScreen: true,
+		});
+		try {
+			const frame = await captureKvmScreenshot(`${bmc.start()}/viewer`);
+			expect([...PNG.sync.read(frame.png).data.subarray(0, 4)]).toEqual([9, 8, 7, 255]);
+		} finally {
+			bmc.stop();
+			clearDecoderCache();
+		}
+	});
+
 	it("decodes a large console within the default budget", async () => {
 		const bmc = new MockBmcServer({
 			width: 1280,

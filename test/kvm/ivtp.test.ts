@@ -46,9 +46,10 @@ describe("IVTP stream", () => {
 		expect(new Uint8Array(frame?.compressed ?? [])).toEqual(new Uint8Array([21, 22, 23, 24]));
 	});
 
-	it("checks all declared sizes before allocation", () => {
+	it("checks all declared sizes before allocation and waits for a valid frame start", () => {
 		const shortHeader = firstPacket();
 		shortHeader.writeUInt16LE(12, 4);
+		const reader = new FrameReader();
 		for (const payload of [
 			Buffer.alloc(4),
 			firstPacket().subarray(0, 80),
@@ -57,8 +58,19 @@ describe("IVTP stream", () => {
 			firstPacket(65535, 65535),
 			firstPacket(2, 2, 0),
 			firstPacket(2, 2, 0xffffffff),
+			// The tail of a frame that started before the client asked for one.
+			Buffer.from([1, 0, 23, 24]),
 		]) {
-			expect(() => new FrameReader().push(payload)).toThrow(/Invalid/);
+			expect(reader.push(payload)).toBeUndefined();
 		}
+		expect(reader.push(firstPacket(320, 240, 2))?.width).toBe(320);
+	});
+
+	it("ignores empty continuation fragments", () => {
+		const reader = new FrameReader();
+		expect(reader.push(firstPacket())).toBeUndefined();
+		expect(reader.push(Buffer.from([1, 0]))).toBeUndefined();
+		const frame = reader.push(Buffer.from([2, 0, 23, 24]));
+		expect(new Uint8Array(frame?.compressed ?? [])).toEqual(new Uint8Array([21, 22, 23, 24]));
 	});
 });

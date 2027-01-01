@@ -16,16 +16,18 @@ export interface Screenshot {
 
 export const MAX_PIXELS = 4096 * 1024;
 
+export function validDimensions(width: number, height: number): boolean {
+	return (
+		Number.isInteger(width) &&
+		Number.isInteger(height) &&
+		width >= 1 &&
+		height >= 1 &&
+		width <= 4096 &&
+		height <= 4096 &&
+		width * height <= MAX_PIXELS
+	);
+}
+
 export function checkDimensions(width: number, height: number): void {
-	if (
-		!Number.isInteger(width) ||
-		!Number.isInteger(height) ||
-		width < 1 ||
-		height < 1 ||
-		width > 4096 ||
-		height > 4096 ||
-		width * height > MAX_PIXELS
-	) {
-		throw new ConsoleError("Invalid console frame dimensions");
-	}
+	if (!validDimensions(width, height)) throw new ConsoleError("Invalid console frame dimensions");
 }
