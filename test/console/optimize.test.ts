@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { PNG } from "pngjs";
-import { optimizeForLlm } from "../../src/kvm/optimize.js";
+import { optimizeForLlm } from "../../src/console/optimize.js";
 
 /** Create a PNG buffer from raw RGBA pixel data. */
 function makePng(width: number, height: number, pixels: number[][]): Buffer {

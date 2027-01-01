@@ -72,12 +72,8 @@ describe("OvhApiClient", () => {
 
 			const sig = client.sign("GET", "https://eu.api.ovh.com/1.0/test", "", 1000);
 
-			// Manually compute expected: SHA1("AS+CK+GET+https://eu.api.ovh.com/1.0/test++1000")
-			const hasher = new Bun.CryptoHasher("sha1");
-			hasher.update("AS+CK+GET+https://eu.api.ovh.com/1.0/test++1000");
-			const expected = `$1$${hasher.digest("hex")}`;
-
-			expect(sig).toBe(expected);
+			// Independent sha1sum fixture of the serialized request.
+			expect(sig).toBe("$1$e627aaa732f8ebdbc43c782b1ed9cf7f212edbe2");
 		});
 	});
 });
@@ -123,7 +119,7 @@ describe("OvhApiClient integration", () => {
 
 	it("should send correct auth headers on GET", async () => {
 		await client.syncTime();
-		await client.get<string[]>("/dedicated/server");
+		await client.get("/dedicated/server");
 
 		const req = mockApi.requests.find((r) => r.method === "GET" && r.path === "/dedicated/server");
 		expect(req).toBeDefined();
@@ -135,19 +131,16 @@ describe("OvhApiClient integration", () => {
 
 	it("should list dedicated servers", async () => {
 		await client.syncTime();
-		const servers = await client.get<string[]>("/dedicated/server");
+		const servers = await client.get("/dedicated/server");
 
 		expect(servers).toEqual(["ns1234.ip-1-2-3.eu", "ks5678.kimsufi.com"]);
 	});
 
 	it("should get server details", async () => {
 		await client.syncTime();
-		const details = await client.get<{ name: string; datacenter: string }>(
-			"/dedicated/server/ns1234.ip-1-2-3.eu",
-		);
+		const details = await client.get("/dedicated/server/ns1234.ip-1-2-3.eu");
 
-		expect(details.name).toBe("ns1234.ip-1-2-3.eu");
-		expect(details.datacenter).toBe("sbg3");
+		expect(details).toMatchObject({ name: "ns1234.ip-1-2-3.eu", datacenter: "sbg3" });
 	});
 
 	it("should throw on 404 for unknown server", async () => {
@@ -157,11 +150,35 @@ describe("OvhApiClient integration", () => {
 
 	it("should send POST with body", async () => {
 		await client.syncTime();
-		const result = await client.post<{ taskId: number }>(
-			"/dedicated/server/ns1234.ip-1-2-3.eu/features/ipmi/access",
-			{ type: "kvmipHtml5URL", ttl: 15, ipToAllow: "1.2.3.4" },
-		);
+		const result = await client.post("/dedicated/server/ns1234.ip-1-2-3.eu/features/ipmi/access", {
+			type: "kvmipHtml5URL",
+			ttl: 15,
+			ipToAllow: "1.2.3.4",
+		});
 
-		expect(result.taskId).toBeGreaterThan(0);
+		expect(result).toMatchObject({ taskId: expect.any(Number) });
 	});
+});
+
+it("does not follow signed request redirects or include server bodies in errors", async () => {
+	let count = 0;
+	using api = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(req) {
+			count++;
+			if (new URL(req.url).pathname === "/redirect") return Response.redirect("/error");
+			return new Response("secret", { status: 403 });
+		},
+	});
+	const client = new OvhApiClient({
+		baseUrl: api.url.origin,
+		endpoint: "eu",
+		applicationKey: "ak",
+		applicationSecret: "as",
+		consumerKey: "ck",
+	});
+	await expect(client.get("/redirect")).rejects.toThrow(/^OVH API GET failed \(HTTP 302\)$/);
+	await expect(client.get("/error")).rejects.toThrow(/^OVH API GET failed \(HTTP 403\)$/);
+	expect(count).toBe(2);
 });

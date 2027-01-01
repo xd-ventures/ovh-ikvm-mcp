@@ -63,7 +63,12 @@ export function decodeCopyRect(rect: FbRectangle, framebuffer: Uint8Array, fbWid
 	const srcX = (rect.data[0] << 8) | rect.data[1];
 	const srcY = (rect.data[2] << 8) | rect.data[3];
 
-	for (let y = 0; y < rect.height; y++) {
+	const fbHeight = framebuffer.length / (4 * fbWidth);
+	if (srcX + rect.width > fbWidth || srcY + rect.height > fbHeight)
+		throw new Error("Invalid CopyRect source");
+	// Copy bottom-up when the destination overlaps later rows of the source.
+	for (let row = 0; row < rect.height; row++) {
+		const y = rect.y > srcY ? rect.height - 1 - row : row;
 		const srcOffset = ((srcY + y) * fbWidth + srcX) * 4;
 		const dstOffset = ((rect.y + y) * fbWidth + rect.x) * 4;
 		framebuffer.copyWithin(dstOffset, srcOffset, srcOffset + rect.width * 4);

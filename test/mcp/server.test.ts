@@ -3,69 +3,12 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PNG } from "pngjs";
+import type { ConsoleService } from "../../src/console/service.js";
 import { createMcpServer } from "../../src/mcp/server.js";
-import type { Provider, Server } from "../../src/providers/types.js";
-
-/** Create a pair of in-memory transports connected to each other. */
-function createTransportPair(): [Transport, Transport] {
-	let onMessageA: ((msg: JSONRPCMessage) => void) | undefined;
-	let onMessageB: ((msg: JSONRPCMessage) => void) | undefined;
-	let onCloseA: (() => void) | undefined;
-	let onCloseB: (() => void) | undefined;
-
-	const transportA: Transport = {
-		async start() {},
-		async send(msg) {
-			// A sends → B receives
-			onMessageB?.(msg);
-		},
-		async close() {
-			onCloseA?.();
-			onCloseB?.();
-		},
-		set onmessage(handler: ((msg: JSONRPCMessage) => void) | undefined) {
-			onMessageA = handler;
-		},
-		get onmessage() {
-			return onMessageA;
-		},
-		set onclose(handler: (() => void) | undefined) {
-			onCloseA = handler;
-		},
-		get onclose() {
-			return onCloseA;
-		},
-	};
-
-	const transportB: Transport = {
-		async start() {},
-		async send(msg) {
-			// B sends → A receives
-			onMessageA?.(msg);
-		},
-		async close() {
-			onCloseA?.();
-			onCloseB?.();
-		},
-		set onmessage(handler: ((msg: JSONRPCMessage) => void) | undefined) {
-			onMessageB = handler;
-		},
-		get onmessage() {
-			return onMessageB;
-		},
-		set onclose(handler: (() => void) | undefined) {
-			onCloseB = handler;
-		},
-		get onclose() {
-			return onCloseB;
-		},
-	};
-
-	return [transportA, transportB];
-}
+import type { Server } from "../../src/providers/types.js";
+import { ConsoleError } from "../../src/shared/errors.js";
 
 /** Test PNG: 1x1 red pixel */
 const TEST_PNG = Buffer.from(
@@ -73,7 +16,7 @@ const TEST_PNG = Buffer.from(
 	"base64",
 );
 
-class MockProvider implements Provider {
+class MockProvider implements ConsoleService {
 	readonly name = "mock";
 	screenshotError: Error | null = null;
 
@@ -94,15 +37,14 @@ class MockProvider implements Provider {
 
 describe("MCP Server", () => {
 	let client: Client;
-	let serverTransport: Transport;
-	let clientTransport: Transport;
+
 	let mockProvider: MockProvider;
 
 	beforeAll(async () => {
 		mockProvider = new MockProvider();
 		const mcpServer = createMcpServer(mockProvider);
 
-		[clientTransport, serverTransport] = createTransportPair();
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
 		await mcpServer.connect(serverTransport);
 		client = new Client({ name: "test-client", version: "1.0.0" });
@@ -205,19 +147,32 @@ describe("MCP Server", () => {
 		expect(png.height).toBe(1);
 	});
 
-	it("should propagate provider errors as isError response", async () => {
-		mockProvider.screenshotError = new Error("IPMI access denied");
+	it("should propagate controlled errors as isError response", async () => {
+		mockProvider.screenshotError = new ConsoleError("IPMI access denied");
 		try {
 			const result = await client.callTool({
 				name: "get_screenshot",
 				arguments: { serverId: "server-1" },
 			});
 
-			// MCP SDK wraps tool errors as isError=true with text content
 			expect(result.isError).toBe(true);
 			const content = result.content as Array<{ type: string; text?: string }>;
 			expect(content[0].type).toBe("text");
 			expect(content[0].text).toContain("IPMI access denied");
+		} finally {
+			mockProvider.screenshotError = null;
+		}
+	});
+
+	it("redacts untrusted errors", async () => {
+		mockProvider.screenshotError = new Error("https://example.org/viewer?token=private");
+		try {
+			const result = await client.callTool({
+				name: "get_screenshot",
+				arguments: { serverId: "server-1" },
+			});
+			expect(result.isError).toBe(true);
+			expect(JSON.stringify(result)).not.toContain("private");
 		} finally {
 			mockProvider.screenshotError = null;
 		}

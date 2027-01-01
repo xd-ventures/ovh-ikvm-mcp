@@ -1,0 +1,3 @@
+[test]
+coveragePathIgnorePatterns = ["test/**"]
+coverageThreshold = { lines = 0.90, functions = 0.70 }

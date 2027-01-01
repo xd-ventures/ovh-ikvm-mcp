@@ -6,17 +6,9 @@
  */
 
 import { PNG } from "pngjs";
+import type { Screenshot } from "../console/types.js";
 import { RfbClient } from "./rfb-client.js";
 import type { Framebuffer, RfbClientOptions } from "./types.js";
-
-export interface ScreenshotResult {
-	/** PNG image data */
-	readonly png: Buffer;
-	/** Framebuffer width in pixels */
-	readonly width: number;
-	/** Framebuffer height in pixels */
-	readonly height: number;
-}
 
 /**
  * Connect to a VNC server via WebSocket, capture a single frame, and return it as PNG.
@@ -24,7 +16,7 @@ export interface ScreenshotResult {
 export async function captureScreenshot(
 	wsUrl: string,
 	options?: RfbClientOptions,
-): Promise<ScreenshotResult> {
+): Promise<Screenshot> {
 	const client = new RfbClient(wsUrl, options);
 
 	try {

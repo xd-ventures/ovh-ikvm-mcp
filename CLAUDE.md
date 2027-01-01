@@ -8,7 +8,7 @@ Runtime: Bun. Language: TypeScript (strict). License: Apache 2.0.
 ## Commands
 
 ```bash
-bun test              # Run all tests
+bun test              # Run local tests with fixtures
 bun test --watch      # Run tests in watch mode
 bun run typecheck     # TypeScript type checking
 bun run lint          # Lint with Biome
@@ -110,7 +110,7 @@ describe("feature", () => {
 
 ## Architecture Principles
 
-- **Provider pattern**: Each bare metal provider implements a `Provider` interface
+- **Provider pattern**: Each provider implements `listServers` and `getConsoleAccess`. The console service selects the driver.
 - **AMI KVM for OVH**: OVH BMCs use ASRockRack/AMI firmware with a proprietary IVTP WebSocket protocol (`wss://<host>/kvm`), not standard VNC
 - **LLM-optimized output**: `get_screenshot` returns 2x upscaled + 3x brightness-boosted PNGs by default (raw BMC output is too small/dark for LLM vision); `raw=true` gives the original
 - **MCP tools return image content**: Screenshots are returned as base64 PNG in MCP image blocks
@@ -121,7 +121,10 @@ describe("feature", () => {
 
 - `src/kvm/screenshot.ts` — AMI KVM screenshot: IVTP WebSocket → AST2500 decode → PNG
 - `src/kvm/bmc-session.ts` — BMC session establishment (cookie + CSRF + KVM token)
-- `src/kvm/optimize.ts` — LLM vision optimization (upscale + brightness boost)
+- `src/console/optimize.ts` — LLM vision optimization (upscale + brightness boost)
+- `src/console/service.ts` — driver selection, deadlines and per-server capture limits
+- `src/mcp/http.ts` — loopback binding, auth and session management
+- `src/kvm/decoder-worker.ts` — isolated QuickJS execution
 - `src/kvm/decoder-fetcher.ts` — Runtime fetcher for AST2500 decoder from BMC (replaces vendored copy)
 - `src/vnc/rfb-client.ts` — VNC/RFB protocol client (for future standard VNC providers)
 - `src/providers/types.ts` — Provider interface definition
@@ -132,4 +135,4 @@ describe("feature", () => {
 ## Lessons Learned
 
 - **LLM vision needs post-processing**: Raw BMC screenshots (800x600, dark) render as tiny thumbnails in Claude's vision. A 2x nearest-neighbor upscale + 3x brightness boost makes text perfectly readable. Always optimize by default; offer `raw` flag for debugging.
-- **AST2500 decoder is non-strict JS**: The BMC's `decode_worker.js` uses `delete` on variables and other non-strict patterns. It is fetched at runtime from the BMC server (`/libs/kvm/ast/decode_worker.js`) and loaded via `new Function()`, not `import`. No TypeScript types exist for it.
+- **AST2500 decoder is non-strict JS**: The BMC's `decode_worker.js` uses `delete` on variables and other non-strict patterns. The BMC supplies `/libs/kvm/ast/decode_worker.js`. Execute it only in the QuickJS guest. Live tests require `bun run test:live` and an explicit `OVH_TEST_SERVER_ID`.

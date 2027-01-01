@@ -3,6 +3,7 @@ dist/
 *.tsbuildinfo
 .env
 .env.*
+.envrc
 !.env.example
 *.log
 .DS_Store

@@ -8,6 +8,7 @@
 /** Authenticated BMC session, ready for KVM WebSocket connection. */
 export interface BmcSession {
 	readonly host: string;
+	readonly origin: string;
 	readonly sessionCookie: string;
 	readonly csrfToken: string;
 	readonly kvmToken: string;
@@ -20,14 +21,5 @@ export interface KvmScreenshotOptions {
 	readonly connectTimeout?: number;
 	/** Time to wait for a video frame in ms (default: 15000) */
 	readonly frameTimeout?: number;
-}
-
-/** Result of a KVM screenshot capture. */
-export interface KvmScreenshotResult {
-	/** PNG image data */
-	readonly png: Buffer;
-	/** Image width in pixels */
-	readonly width: number;
-	/** Image height in pixels */
-	readonly height: number;
+	readonly signal?: AbortSignal;
 }

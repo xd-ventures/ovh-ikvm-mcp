@@ -85,6 +85,7 @@ export interface Framebuffer {
 /** Options for the RFB client */
 export interface RfbClientOptions {
 	readonly password?: string;
+	readonly signal?: AbortSignal;
 	readonly connectTimeout?: number;
 	readonly readTimeout?: number;
 }

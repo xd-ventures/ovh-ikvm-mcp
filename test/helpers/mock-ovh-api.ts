@@ -22,6 +22,7 @@ export interface MockOvhApiOptions {
 	viewerUrls?: Record<string, string>;
 	/** If true, tasks are created as "done" immediately */
 	autoCompleteTasks?: boolean;
+	taskFailure?: "cancelled" | "customerError" | "ovhError";
 }
 
 export interface MockServerDetails {
@@ -62,6 +63,7 @@ export class MockOvhApi {
 		const self = this;
 
 		this.server = Bun.serve({
+			hostname: "127.0.0.1",
 			port: this.options.port ?? 0,
 			fetch(req) {
 				return self.handleRequest(req);
@@ -85,22 +87,6 @@ export class MockOvhApi {
 	/** Clear recorded requests (useful for test isolation between tests). */
 	clearRequests(): void {
 		this.requests.length = 0;
-	}
-
-	/** Complete all pending tasks (simulates async IPMI access becoming ready) */
-	completeTasks(): void {
-		for (const task of this.tasks.values()) {
-			task.status = "done";
-		}
-	}
-
-	/** Fail a specific task with a given status and optional comment. */
-	failTask(taskId: number, status: string, comment?: string): void {
-		const task = this.tasks.get(taskId);
-		if (task) {
-			task.status = status;
-			task.comment = comment;
-		}
 	}
 
 	private handleRequest(req: Request): Response {
@@ -141,7 +127,8 @@ export class MockOvhApi {
 			if (method === "POST") {
 				this.taskCounter++;
 				const taskId = this.taskCounter;
-				const status = this.options.autoCompleteTasks ? "done" : "doing";
+				const status =
+					this.options.taskFailure ?? (this.options.autoCompleteTasks ? "done" : "doing");
 				this.tasks.set(taskId, { taskId, status, serverId });
 				// The real OVH API always returns "doing" on POST — the task status is
 				// obtained by polling GET /task/{id}. We mirror that behaviour here.
