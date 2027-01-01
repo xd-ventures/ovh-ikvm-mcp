@@ -33,9 +33,12 @@ trap '"$runtime" stop -t 2 "$container" >/dev/null' EXIT
   assert.equal(res.status, 200);
   assert.equal((await res.json()).result.serverInfo.name, "ikvm-mcp");
   const {decodePixels} = await import("./src/kvm/decoder.ts");
+  // Firmware decoders end with Web Worker scaffolding.
+  const source = `function Decoder() { this.setImageBuffer = p => this.data = p.data; this.decode = () => this.data[0] = 42; }
+    var dec = new Decoder(); self.queue = []; self.addEventListener("message", function() {});
+    function decompress() { if (self.queue.length) self.postMessage({}); } decompress();`;
   const pixels = await decodePixels({
-    source: "function Decoder() { this.setImageBuffer = p => this.data = p.data; this.decode = () => this.data[0] = 42; }",
-    info: {}, compressed: new ArrayBuffer(4), width: 1, height: 1, timeoutMs: 2000
+    source, info: {}, compressed: new ArrayBuffer(4), width: 1, height: 1, timeoutMs: 2000
   });
   assert.equal(pixels[0], 42);
 ' "$(cat .bun-version)"

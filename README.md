@@ -11,7 +11,7 @@ The server exposes two tools over Streamable HTTP. They list servers and capture
 
 1. The OVH provider requests temporary HTML5 IPMI access for the server's outbound IP and waits for the task to finish.
 2. The AMI driver establishes a BMC session, gets a one-time token and connects to the IVTP WebSocket.
-3. The driver assembles an AST2500 frame. A worker runs the BMC's decoder in a fresh QuickJS WebAssembly runtime with memory and execution limits.
+3. The driver assembles an AST2500 frame. A short-lived child process runs the BMC's decoder in a fresh QuickJS WebAssembly runtime with memory and execution limits.
 4. MCP returns a PNG. By default the server doubles each dimension and boosts brightness for console text.
 
 OVH with AMI/ASRockRack is the configured integration. A separate RFB-over-WebSocket driver is tested locally and available to provider implementations. MCP clients can only request a server by ID.

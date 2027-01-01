@@ -21,5 +21,7 @@ export interface KvmScreenshotOptions {
 	readonly connectTimeout?: number;
 	/** Time to wait for a video frame in ms (default: 15000) */
 	readonly frameTimeout?: number;
+	/** Decoder execution budget in ms (default: sized from the frame, see decodeBudget) */
+	readonly decodeTimeout?: number;
 	readonly signal?: AbortSignal;
 }

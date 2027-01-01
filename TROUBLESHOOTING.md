@@ -216,7 +216,18 @@ Check that:
 
 ### AST2500 decoder errors
 
-The driver downloads the script from the viewer origin and runs it in [a QuickJS worker](src/kvm/decoder-worker.ts). The script uses non-strict JavaScript. A failure may indicate incompatible firmware, a partial frame or a resource limit. Record the firmware version and the failing stage. Restart the server to clear cached source after a firmware change.
+The driver downloads the script from the viewer origin and runs it in [a QuickJS child process](src/kvm/decoder-worker.ts). The script uses non-strict JavaScript. A failure may indicate incompatible firmware, a partial frame or a resource limit. The MCP result only says that the decoder failed. The server writes the stage, frame size, elapsed time and budget to stderr, for example `AST2500 decoder failed: stage=interrupted frame=1920x1080 elapsed=43512ms budget=43472ms`. It never logs text from the guest.
+
+| Stage | Meaning |
+| --- | --- |
+| `load` | The script did not define a decoder. A login page can cause this, so the next capture downloads the script again. |
+| `decode` | The decoder threw or reported an exception for this frame. The firmware catches its own errors, so this can include running out of memory. |
+| `interrupted` | The execution budget expired. The budget is 2 seconds plus 0.02 ms per pixel, up to 60 seconds. |
+| `memory` | The decoder exceeded the memory limit. |
+| `output` | The decoder did not return a complete frame. |
+| `process` | The decoder process could not start or exited unexpectedly. |
+
+Record the firmware version and the failing stage. Restart the server to clear cached source after a firmware change.
 
 Never paste a viewer URL, session cookie, token, raw viewer page or screenshot into a public report. Never run downloaded decoder source directly in the host runtime.
 

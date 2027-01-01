@@ -5,7 +5,7 @@ import { PNG } from "pngjs";
 import type { Screenshot } from "../console/types.js";
 import { ConsoleError } from "../shared/errors.js";
 import { establishBmcSession } from "./bmc-session.js";
-import { decodePixels } from "./decoder.js";
+import { DecoderError, decodeBudget, decodePixels } from "./decoder.js";
 import { discardDecoder, fetchDecoder } from "./decoder-fetcher.js";
 import {
 	authPacket,
@@ -33,10 +33,12 @@ export async function captureKvmScreenshot(
 		compressed: frame.compressed,
 		width,
 		height,
-		timeoutMs: 5_000,
+		timeoutMs: options.decodeTimeout ?? decodeBudget(width, height),
 	};
 	const pixels = await decodePixels(job, options.signal).catch((error: unknown) => {
-		if (!options.signal?.aborted) discardDecoder(session.origin, source);
+		// A login page served with status 200 fails to load. Keep the source after frame failures.
+		if (error instanceof DecoderError && error.stage === "load")
+			discardDecoder(session.origin, source);
 		throw error;
 	});
 	const image = new PNG({ width, height });

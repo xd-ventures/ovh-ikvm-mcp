@@ -53,11 +53,14 @@ export interface MockBmcServerOptions {
 	rejectValidation?: boolean;
 	/** Simulate a transient firmware login page returned with HTTP 200. */
 	invalidFirstDecoder?: boolean;
+	/** Serve this decoder source instead of the default fixture. */
+	decoder?: string;
 }
 
 export class MockBmcServer {
 	private server: BunServer | null = null;
-	private decoderRequests = 0;
+	/** Number of decoder downloads served with status 200. */
+	decoderRequests = 0;
 	private readonly options: MockBmcServerOptions;
 	readonly width: number;
 	readonly height: number;
@@ -187,7 +190,7 @@ window.location.href = "/viewer.html";
 		if (this.options.invalidFirstDecoder && this.decoderRequests === 1) {
 			return new Response("<html>Session expired</html>");
 		}
-		return new Response(MOCK_DECODER_JS, {
+		return new Response(this.options.decoder ?? MOCK_DECODER_JS, {
 			headers: { "Content-Type": "application/javascript" },
 		});
 	}
@@ -329,6 +332,8 @@ window.location.href = "/viewer.html";
  *
  * Uses `delete` on a variable to test non-strict mode compatibility
  * (the real decoder does this). The fixture reads color from the received frame.
+ * Like the firmware file, it allocates the YUV history, reports errors through
+ * postMessage and ends with the scaffolding of a Web Worker.
  */
 const MOCK_DECODER_JS = `
 var temp = 1;
@@ -337,6 +342,7 @@ delete temp;
 var Decoder = function() {
 	this.imageBuffer = null;
 	this.m_decodeBuf = null;
+	this.previousYUVData = new Int32Array(4 * 1600 * 1200);
 };
 
 Decoder.prototype.setImageBuffer = function(imageBuffer) {
@@ -345,8 +351,37 @@ Decoder.prototype.setImageBuffer = function(imageBuffer) {
 };
 
 Decoder.prototype.decode = function(header, buffer) {
-	if (header.SourceModeInfo.X !== this.imageBuffer.width || header.CompressData.CompressSize !== 8 ||
-     (buffer[0] >>> 0) !== 0x90000000) throw Error("Invalid test frame");
- new Uint32Array(this.m_decodeBuf.buffer).fill(buffer[1]);
+	try {
+		if (header.SourceModeInfo.X !== this.imageBuffer.width || header.CompressData.CompressSize !== 8 ||
+		    (buffer[0] >>> 0) !== 0x90000000) throw Error("Invalid test frame");
+		new Uint32Array(this.m_decodeBuf.buffer).fill(buffer[1]);
+	} catch (e) {
+		stack_trace(e);
+	}
 };
+
+var dec = new Decoder();
+self.queue = [];
+self.debug = "";
+self.decodeTimer = null;
+self.addEventListener('message', function(e) {
+	self.queue.push({ buffer: e.data.buffer, header: e.data.header });
+	if (self.decodeTimer != null) clearTimeout(self.decodeTimer);
+	decompress();
+});
+
+function decompress() {
+	if (self.queue.length) {
+		var data = self.queue.shift();
+		dec.decode(data.header, data.buffer);
+		self.postMessage({ cmd: 'draw', ibuf: dec.imageBuffer });
+		self.decodeTimer = setTimeout(decompress, 1);
+	}
+}
+
+function stack_trace(e) {
+	self.postMessage({ cmd: 'exception', ex: e.stack });
+}
+
+decompress();
 `;
