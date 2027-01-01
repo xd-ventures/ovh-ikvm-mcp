@@ -3,6 +3,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { PNG } from "pngjs";
+import { decodeBudget } from "../../src/kvm/decoder.js";
 import { clearDecoderCache } from "../../src/kvm/decoder-fetcher.js";
 import { captureKvmScreenshot } from "../../src/kvm/screenshot.js";
 import { MockBmcServer } from "../helpers/mock-bmc-server.js";
@@ -278,6 +279,29 @@ Decoder.prototype.decode = function() { throw new Error("partial frame"); };`,
 			clearDecoderCache();
 		}
 	}, 60_000);
+
+	it("sizes the decode budget from the frame unless a decode timeout is given", async () => {
+		const bmc = new MockBmcServer({
+			width: 1280,
+			height: 1024,
+			decoder: `function Decoder() {}
+Decoder.prototype.setImageBuffer = function() {};
+Decoder.prototype.decode = function() { throw new Error("stop"); };`,
+		});
+		const url = `${bmc.start()}/viewer`;
+		const log = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			for (const options of [{}, { decodeTimeout: 1_234 }])
+				await expect(captureKvmScreenshot(url, options)).rejects.toThrow("AST2500 decoder failed");
+			// The failure log is the only place the budget appears. It must not depend on host speed.
+			const budgets = log.mock.calls.map(([line]) => /budget=(\d+)ms/.exec(String(line))?.[1]);
+			expect(budgets).toEqual([String(decodeBudget(1280, 1024)), "1234"]);
+		} finally {
+			log.mockRestore();
+			bmc.stop();
+			clearDecoderCache();
+		}
+	});
 
 	it("closes a waiting capture after its frame deadline", async () => {
 		const bmc = new MockBmcServer({ frameDelay: 100 });
