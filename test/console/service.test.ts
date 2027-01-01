@@ -3,7 +3,7 @@
 
 import { describe, expect, it, spyOn } from "bun:test";
 import { PNG } from "pngjs";
-import { createConsoleService } from "../../src/console/service.js";
+import { consoleOptionsFromEnv, createConsoleService } from "../../src/console/service.js";
 import type { ConsoleAccess } from "../../src/console/types.js";
 import { clearDecoderCache } from "../../src/kvm/decoder-fetcher.js";
 import type { Provider } from "../../src/providers/types.js";
@@ -161,6 +161,22 @@ Decoder.prototype.decode = function() { throw new Error("stop"); };`,
 			createConsoleService(stalledProvider, { timeoutMs: 10_000, decodeTimeout: 8_000 }),
 		).toThrow("Invalid KVM_DECODE_TIMEOUT_MS");
 		expect(() => createConsoleService(stalledProvider, { decodeTimeout: 175_000 })).not.toThrow();
+	});
+
+	it("reads the decode timeout from KVM_DECODE_TIMEOUT_MS", () => {
+		expect(consoleOptionsFromEnv({})).toEqual({ decodeTimeout: undefined });
+		expect(consoleOptionsFromEnv({ KVM_DECODE_TIMEOUT_MS: "" })).toEqual({
+			decodeTimeout: undefined,
+		});
+		expect(consoleOptionsFromEnv({ KVM_DECODE_TIMEOUT_MS: "90000" })).toEqual({
+			decodeTimeout: 90_000,
+		});
+		expect(() =>
+			createConsoleService(
+				stalledProvider,
+				consoleOptionsFromEnv({ KVM_DECODE_TIMEOUT_MS: "90s" }),
+			),
+		).toThrow("Invalid KVM_DECODE_TIMEOUT_MS");
 	});
 
 	it("refuses to start with an invalid KVM_DECODE_TIMEOUT_MS", async () => {

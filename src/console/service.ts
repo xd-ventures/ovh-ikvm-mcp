@@ -53,6 +53,14 @@ async function withDeadline<T>(
 	}
 }
 
+/** Service options from environment variables. createConsoleService validates them. */
+export function consoleOptionsFromEnv(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): ConsoleServiceOptions {
+	const decodeTimeout = env.KVM_DECODE_TIMEOUT_MS;
+	return { decodeTimeout: decodeTimeout ? Number(decodeTimeout) : undefined };
+}
+
 /** One instance shared by all MCP sessions. Access credentials never reach the MCP layer. */
 export function createConsoleService(
 	provider: Provider,

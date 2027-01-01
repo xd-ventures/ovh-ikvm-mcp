@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PNG } from "pngjs";
-import { createConsoleService } from "../../src/console/service.js";
+import { consoleOptionsFromEnv, createConsoleService } from "../../src/console/service.js";
 import { createMcpServer } from "../../src/mcp/server.js";
 import { loadOvhConfig } from "../../src/providers/ovh/config.js";
 import { OvhProvider } from "../../src/providers/ovh/provider.js";
@@ -16,7 +16,7 @@ if (!serverId) throw new Error("Set OVH_TEST_SERVER_ID to the server authorized 
 
 describe("Live OVH console", () => {
 	const provider = new OvhProvider(loadOvhConfig(), { publicIp: process.env.OVH_PUBLIC_IP });
-	const server = createMcpServer(createConsoleService(provider));
+	const server = createMcpServer(createConsoleService(provider, consoleOptionsFromEnv()));
 	const client = new Client({ name: "live-test", version: "1" });
 	beforeAll(async () => {
 		const [a, b] = InMemoryTransport.createLinkedPair();
@@ -52,7 +52,7 @@ describe("Live OVH console", () => {
 			const png = PNG.sync.read(Buffer.from(image.data, "base64"));
 			expect(png.width).toBeGreaterThan(0);
 			expect(png.height).toBeGreaterThan(0);
-			// Covers the OVH task, the BMC session and decoding, which is budgeted by frame size.
+			// Covers the OVH task, the BMC session and decoding, budgeted by frame size or KVM_DECODE_TIMEOUT_MS.
 			const elapsed = Math.round(performance.now() - started);
 			console.log(`get_screenshot raw=${raw}: ${png.width}x${png.height} in ${elapsed} ms`);
 		},
