@@ -75,6 +75,14 @@ class Slots {
 
 const slots = new Slots(availableParallelism());
 const WORKER = fileURLToPath(new URL("./decoder-worker.ts", import.meta.url));
+/** Cancels each running decoder. Bun does not kill child processes when the server exits. */
+const running = new Set<() => void>();
+
+/** Kill every running decoder process, for example before the server exits. */
+export function stopDecoders(): void {
+	for (const cancel of running) cancel();
+	running.clear();
+}
 
 /**
  * Decode in a disposable child process. Only its QuickJS guest runs firmware code. The process is
@@ -125,6 +133,7 @@ async function runDecoder(
 	const cancel = (): void => stop("cancelled");
 	const timer = setTimeout(() => stop("interrupted"), timeoutMs + STARTUP_MS);
 	signal?.addEventListener("abort", cancel, { once: true });
+	running.add(cancel);
 	try {
 		const [pixels, code] = await Promise.all([
 			readPixels(child.stdout, width * height * 4),
@@ -137,6 +146,7 @@ async function runDecoder(
 	} finally {
 		clearTimeout(timer);
 		signal?.removeEventListener("abort", cancel);
+		running.delete(cancel);
 		// Release the slot only after the process is gone.
 		child.kill("SIGKILL");
 		await child.exited;

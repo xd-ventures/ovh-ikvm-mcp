@@ -10,6 +10,7 @@ import {
 	type DecodeStage,
 	decodeBudget,
 	decodePixels,
+	stopDecoders,
 } from "../../src/kvm/decoder.js";
 
 const decoder = `
@@ -193,6 +194,22 @@ describe("isolated AST2500 decoder", () => {
 			log.mockRestore();
 		}
 	}, 10_000);
+
+	it("kills running decoder processes on shutdown", async () => {
+		const task = decodePixels({
+			...job,
+			source: "while(true) {}",
+			compressed: new ArrayBuffer(4),
+			timeoutMs: 30_000,
+		});
+		const started = performance.now();
+		do await Bun.sleep(10);
+		while (process.platform === "linux" && decoderProcesses().length === 0);
+		stopDecoders();
+		await expect(task).rejects.toThrow("cancelled");
+		expect(decoderProcesses()).toEqual([]);
+		expect(performance.now() - started).toBeLessThan(5_000);
+	});
 
 	it("runs one decoder per CPU core and cancels a decode that is still waiting", async () => {
 		const busy = new AbortController();
