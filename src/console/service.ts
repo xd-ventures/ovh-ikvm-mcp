@@ -21,26 +21,54 @@ function capture(access: ConsoleAccess, signal: AbortSignal): Promise<Screenshot
 	}
 }
 
-function deadline(signal?: AbortSignal): AbortSignal {
-	const limit = AbortSignal.timeout(180_000);
-	return signal ? AbortSignal.any([signal, limit]) : limit;
+/**
+ * Run with a deadline. Once it or the caller aborts, report that instead of the error it caused,
+ * which may be an uncontrolled transport error.
+ */
+async function withDeadline<T>(
+	timeoutMs: number,
+	timeoutMessage: string,
+	signal: AbortSignal | undefined,
+	run: (budget: AbortSignal) => Promise<T>,
+): Promise<T> {
+	const limit = AbortSignal.timeout(timeoutMs);
+	const budget = signal ? AbortSignal.any([signal, limit]) : limit;
+	try {
+		return await run(budget);
+	} catch (error) {
+		if (!budget.aborted) throw error;
+		throw new ConsoleError(signal?.aborted ? "Console request cancelled" : timeoutMessage);
+	}
 }
 
 /** One instance shared by all MCP sessions. Access credentials never reach the MCP layer. */
-export function createConsoleService(provider: Provider, maxCaptures = 4): ConsoleService {
+export function createConsoleService(
+	provider: Provider,
+	maxCaptures = 4,
+	timeoutMs = 180_000,
+): ConsoleService {
 	const active = new Set<string>();
 	return {
-		listServers: (signal) => provider.listServers(deadline(signal)),
+		listServers: (signal) =>
+			withDeadline(timeoutMs, "Server list timed out", signal, (budget) =>
+				provider.listServers(budget),
+			),
 		async getScreenshot(serverId, signal) {
 			if (active.has(serverId) || active.size >= maxCaptures)
 				throw new ConsoleError("Console busy, retry later");
 			active.add(serverId);
 			try {
-				const budget = deadline(signal);
-				const access = await provider.getConsoleAccess(serverId, budget);
-				budget.throwIfAborted();
-				const result = await capture(access, budget);
-				return result.png;
+				return await withDeadline(
+					timeoutMs,
+					"Console capture timed out",
+					signal,
+					async (budget) => {
+						const access = await provider.getConsoleAccess(serverId, budget);
+						budget.throwIfAborted();
+						const result = await capture(access, budget);
+						return result.png;
+					},
+				);
 			} finally {
 				active.delete(serverId);
 			}

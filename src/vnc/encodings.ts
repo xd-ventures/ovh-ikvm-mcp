@@ -5,6 +5,7 @@
  * RFB framebuffer encoding decoders.
  */
 
+import { ConsoleError } from "../shared/errors.js";
 import type { FbRectangle, PixelFormat } from "./types.js";
 
 /**
@@ -65,7 +66,7 @@ export function decodeCopyRect(rect: FbRectangle, framebuffer: Uint8Array, fbWid
 
 	const fbHeight = framebuffer.length / (4 * fbWidth);
 	if (srcX + rect.width > fbWidth || srcY + rect.height > fbHeight)
-		throw new Error("Invalid CopyRect source");
+		throw new ConsoleError("Invalid CopyRect source");
 	// Copy bottom-up when the destination overlaps later rows of the source.
 	for (let row = 0; row < rect.height; row++) {
 		const y = rect.y > srcY ? rect.height - 1 - row : row;

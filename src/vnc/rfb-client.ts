@@ -8,6 +8,7 @@
 
 import { createCipheriv } from "node:crypto";
 import { checkDimensions, MAX_PIXELS } from "../console/types.js";
+import { ConsoleError } from "../shared/errors.js";
 import { decodeCopyRect, decodeRaw } from "./encodings.js";
 import {
 	ClientMessageType,
@@ -52,22 +53,22 @@ export class RfbClient {
 		const local =
 			url?.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 		if (!url || url.username || url.password || (!local && url.protocol !== "wss:"))
-			throw new Error("Invalid VNC WebSocket URL");
-		if (this.ws) throw new Error("VNC client already connected");
+			throw new ConsoleError("Invalid VNC WebSocket URL");
+		if (this.ws) throw new ConsoleError("VNC client already connected");
 		this.failure = undefined;
 		const ws = new WebSocket(url, ["binary"]);
 		this.ws = ws;
 		ws.binaryType = "arraybuffer";
 		signal?.addEventListener("abort", this.abort, { once: true });
-		ws.onerror = () => this.fail(new Error("VNC WebSocket error"));
-		ws.onclose = () => this.fail(new Error("VNC WebSocket closed"));
+		ws.onerror = () => this.fail(new ConsoleError("VNC WebSocket error"));
+		ws.onclose = () => this.fail(new ConsoleError("VNC WebSocket closed"));
 		ws.onmessage = ({ data }) => {
 			if (
 				!(data instanceof ArrayBuffer) ||
 				this.buffered + data.byteLength > MAX_BUFFER_BYTES ||
 				this.chunks.length >= MAX_PENDING_MESSAGES
 			) {
-				this.fail(new Error("Invalid VNC message or buffer limit exceeded"));
+				this.fail(new ConsoleError("Invalid VNC message or buffer limit exceeded"));
 				return;
 			}
 			if (!data.byteLength) return;
@@ -87,7 +88,7 @@ export class RfbClient {
 	/** Request and receive a full framebuffer update. */
 	async capture(): Promise<Framebuffer> {
 		if (!this.serverInit) {
-			throw new Error("Not connected — call connect() first");
+			throw new ConsoleError("Not connected — call connect() first");
 		}
 
 		this.sendSetPixelFormat(PIXEL_FORMAT_RGBA);
@@ -97,7 +98,7 @@ export class RfbClient {
 		await this.receiveFramebufferUpdate();
 
 		if (!this.framebuffer) {
-			throw new Error("Framebuffer not initialized");
+			throw new ConsoleError("Framebuffer not initialized");
 		}
 
 		return {
@@ -107,7 +108,7 @@ export class RfbClient {
 		};
 	}
 
-	private readonly abort = (): void => this.fail(new Error("VNC capture aborted"));
+	private readonly abort = (): void => this.fail(new ConsoleError("VNC capture aborted"));
 
 	private fail(error: Error): void {
 		this.failure ??= error;
@@ -138,14 +139,14 @@ export class RfbClient {
 		n: number,
 		timeout = this.options.readTimeout ?? DEFAULT_READ_TIMEOUT,
 	): Promise<Uint8Array> {
-		if (n > MAX_BUFFER_BYTES) throw new Error("Invalid VNC read size");
+		if (n > MAX_BUFFER_BYTES) throw new ConsoleError("Invalid VNC read size");
 		const deadline = performance.now() + timeout;
 		const bytes = new Uint8Array(n);
 		let offset = this.take(bytes, 0);
 		while (offset < n) {
-			if (!this.ws) throw this.failure ?? new Error("VNC client disconnected");
+			if (!this.ws) throw this.failure ?? new ConsoleError("VNC client disconnected");
 			const remaining = deadline - performance.now();
-			if (remaining <= 0) throw new Error("VNC read timeout");
+			if (remaining <= 0) throw new ConsoleError("VNC read timeout");
 			await new Promise<void>((resolve) => {
 				const timer = setTimeout(resolve, remaining);
 				this.wake = () => {
@@ -174,7 +175,7 @@ export class RfbClient {
 	}
 
 	private send(data: Uint8Array): void {
-		if (!this.ws) throw new Error("VNC client disconnected");
+		if (!this.ws) throw new ConsoleError("VNC client disconnected");
 		this.ws.send(data);
 	}
 
@@ -203,8 +204,8 @@ export class RfbClient {
 		}
 		if (!types.includes(required)) {
 			if (password === undefined && types.includes(SecurityType.VncAuth))
-				throw new Error("Server requires VNC authentication but no password provided");
-			throw new Error("Requested VNC authentication is unavailable");
+				throw new ConsoleError("Server requires VNC authentication but no password provided");
+			throw new ConsoleError("Requested VNC authentication is unavailable");
 		}
 		if (!legacy) this.send(new Uint8Array([required]));
 		if (password !== undefined) {
@@ -212,7 +213,7 @@ export class RfbClient {
 		} else if (version !== "3.8") return;
 
 		const result = new DataView((await this.readBytes(4)).buffer).getUint32(0);
-		if (result !== 0) throw new Error("Authentication failed");
+		if (result !== 0) throw new ConsoleError("Authentication failed");
 	}
 
 	private async readServerInit(): Promise<ServerInit> {
@@ -238,7 +239,7 @@ export class RfbClient {
 		};
 
 		const nameLen = view.getUint32(20);
-		if (nameLen > 65536) throw new Error("VNC server name too long");
+		if (nameLen > 65536) throw new ConsoleError("VNC server name too long");
 		const nameBuf = await this.readBytes(nameLen);
 		const name = new TextDecoder().decode(nameBuf);
 
@@ -311,7 +312,7 @@ export class RfbClient {
 		// Wait for a FramebufferUpdate message
 		while (true) {
 			if (performance.now() > deadline) {
-				throw new Error("Timeout waiting for framebuffer update");
+				throw new ConsoleError("Timeout waiting for framebuffer update");
 			}
 
 			const msgType = await this.readBytes(1);
@@ -326,7 +327,7 @@ export class RfbClient {
 				).getUint16(1);
 
 				for (let i = 0; i < numRects; i++) {
-					if (performance.now() > deadline) throw new Error("VNC update timed out");
+					if (performance.now() > deadline) throw new ConsoleError("VNC update timed out");
 					await this.receiveRect();
 				}
 				return;
@@ -339,14 +340,14 @@ export class RfbClient {
 			} else if (msgType[0] === ServerMessageType.ServerCutText) {
 				await this.skipServerCutText();
 			} else {
-				throw new Error(`Unexpected server message type: ${msgType[0]}`);
+				throw new ConsoleError(`Unexpected server message type: ${msgType[0]}`);
 			}
 		}
 	}
 
 	private async receiveRect(): Promise<void> {
 		if (!this.serverInit || !this.framebuffer) {
-			throw new Error("Not initialized");
+			throw new ConsoleError("Not initialized");
 		}
 
 		// x(2) + y(2) + width(2) + height(2) + encoding(4) = 12 bytes
@@ -364,7 +365,7 @@ export class RfbClient {
 			x + width > this.serverInit.width ||
 			y + height > this.serverInit.height
 		)
-			throw new Error("Invalid VNC rectangle");
+			throw new ConsoleError("Invalid VNC rectangle");
 
 		if (encoding === EncodingType.Raw) {
 			const bytesPerPixel = 4; // We requested RGBA (32bpp)
@@ -388,7 +389,7 @@ export class RfbClient {
 				this.serverInit.width,
 			);
 		} else {
-			throw new Error(`Unsupported encoding: ${encoding}`);
+			throw new ConsoleError(`Unsupported encoding: ${encoding}`);
 		}
 	}
 
@@ -416,13 +417,13 @@ export class RfbClient {
  */
 function negotiateVersion(banner: string): RfbVersion {
 	const match = /^RFB (\d{3})\.(\d{3})\n$/.exec(banner);
-	if (!match) throw new Error("Unsupported RFB version");
+	if (!match) throw new ConsoleError("Unsupported RFB version");
 	const major = Number(match[1]);
 	const minor = Number(match[2]);
 	if (major > 3 || (major === 3 && minor >= 8)) return "3.8";
 	if (major === 3 && minor === 7) return "3.7";
 	if (major === 3 && minor >= 3) return "3.3";
-	throw new Error("Unsupported RFB version");
+	throw new ConsoleError("Unsupported RFB version");
 }
 
 // The legacy protocol reverses key bits within each password byte.

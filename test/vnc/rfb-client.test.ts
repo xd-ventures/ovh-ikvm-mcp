@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { ConsoleError } from "../../src/shared/errors.js";
 import { RfbClient } from "../../src/vnc/rfb-client.js";
 import { TestVncServer } from "../helpers/vnc-server.js";
 
@@ -188,6 +189,7 @@ it.each(["RFB 003.002\n", "RFB 002.009\n", "RFB 003.00A\n"])(
 		const client = new RfbClient(server.start(), { readTimeout: 500 });
 		try {
 			const error = await client.connect().catch((failure: unknown) => failure);
+			expect(error).toBeInstanceOf(ConsoleError);
 			expect(String(error)).toContain("Unsupported RFB version");
 			expect(server.clientVersions).toEqual([]);
 		} finally {
