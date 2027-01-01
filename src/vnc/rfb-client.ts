@@ -16,6 +16,7 @@ import {
 	PIXEL_FORMAT_RGBA,
 	type PixelFormat,
 	type RfbClientOptions,
+	type RfbVersion,
 	SecurityType,
 	type ServerInit,
 	ServerMessageType,
@@ -24,6 +25,8 @@ import {
 const MAX_BUFFER_BYTES = MAX_PIXELS * 4 + 65536;
 const DEFAULT_CONNECT_TIMEOUT = 10_000;
 const DEFAULT_READ_TIMEOUT = 15_000;
+// Reads drain messages as they arrive, so this only limits messages nobody is reading yet.
+const MAX_PENDING_MESSAGES = 4096;
 
 export class RfbClient {
 	private ws: WebSocket | null = null;
@@ -62,7 +65,7 @@ export class RfbClient {
 			if (
 				!(data instanceof ArrayBuffer) ||
 				this.buffered + data.byteLength > MAX_BUFFER_BYTES ||
-				this.chunks.length >= 4096
+				this.chunks.length >= MAX_PENDING_MESSAGES
 			) {
 				this.fail(new Error("Invalid VNC message or buffer limit exceeded"));
 				return;
@@ -127,14 +130,19 @@ export class RfbClient {
 		this.wake?.();
 	}
 
-	/** One pending reader. Each wait clears its own timer, including on disconnect. */
+	/**
+	 * One pending reader. It copies each message as it arrives, so a large Raw rectangle does not
+	 * keep thousands of messages queued. Each wait clears its own timer, including on disconnect.
+	 */
 	private async readBytes(
 		n: number,
 		timeout = this.options.readTimeout ?? DEFAULT_READ_TIMEOUT,
 	): Promise<Uint8Array> {
 		if (n > MAX_BUFFER_BYTES) throw new Error("Invalid VNC read size");
 		const deadline = performance.now() + timeout;
-		while (this.buffered < n) {
+		const bytes = new Uint8Array(n);
+		let offset = this.take(bytes, 0);
+		while (offset < n) {
 			if (!this.ws) throw this.failure ?? new Error("VNC client disconnected");
 			const remaining = deadline - performance.now();
 			if (remaining <= 0) throw new Error("VNC read timeout");
@@ -146,19 +154,23 @@ export class RfbClient {
 				};
 			});
 			this.wake = undefined;
+			offset = this.take(bytes, offset);
 		}
-		const bytes = new Uint8Array(n);
-		let offset = 0;
-		while (offset < n) {
+		return bytes;
+	}
+
+	/** Move queued bytes into a read and return the new offset. */
+	private take(bytes: Uint8Array, offset: number): number {
+		while (offset < bytes.length && this.chunks.length) {
 			const chunk = this.chunks[0];
-			const count = Math.min(chunk.length, n - offset);
+			const count = Math.min(chunk.length, bytes.length - offset);
 			bytes.set(chunk.subarray(0, count), offset);
 			if (count === chunk.length) this.chunks.shift();
 			else this.chunks[0] = chunk.subarray(count);
+			this.buffered -= count;
 			offset += count;
 		}
-		this.buffered -= n;
-		return bytes;
+		return offset;
 	}
 
 	private send(data: Uint8Array): void {
@@ -168,9 +180,8 @@ export class RfbClient {
 
 	private async handshake(): Promise<ServerInit> {
 		const banner = await this.readBytes(12, this.options.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT);
-		const version = new TextDecoder().decode(banner);
-		if (!/^RFB 003\.00[378]\n$/.test(version)) throw new Error("Unsupported RFB version");
-		this.send(banner);
+		const version = negotiateVersion(new TextDecoder().decode(banner));
+		this.send(new TextEncoder().encode(`RFB 003.00${version.slice(2)}\n`));
 		await this.negotiateSecurity(version);
 		this.send(new Uint8Array([1])); // shared ClientInit
 		const init = await this.readServerInit();
@@ -180,8 +191,8 @@ export class RfbClient {
 	}
 
 	/** RFC 6143, Appendix A. Only 3.8 sends SecurityResult for None. */
-	private async negotiateSecurity(version: string): Promise<void> {
-		const legacy = version === "RFB 003.003\n";
+	private async negotiateSecurity(version: RfbVersion): Promise<void> {
+		const legacy = version === "3.3";
 		const { password } = this.options;
 		const required = password !== undefined ? SecurityType.VncAuth : SecurityType.None;
 		let types: number[];
@@ -198,7 +209,7 @@ export class RfbClient {
 		if (!legacy) this.send(new Uint8Array([required]));
 		if (password !== undefined) {
 			this.send(desEncryptChallenge(await this.readBytes(16), password));
-		} else if (version !== "RFB 003.008\n") return;
+		} else if (version !== "3.8") return;
 
 		const result = new DataView((await this.readBytes(4)).buffer).getUint32(0);
 		if (result !== 0) throw new Error("Authentication failed");
@@ -397,6 +408,21 @@ export class RfbClient {
 		const len = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(3);
 		await this.readBytes(len);
 	}
+}
+
+/**
+ * RFC 6143, section 7.1.1. Reply with the highest of 3.3, 3.7 and 3.8 the server supports. Servers
+ * report other versions, such as 3.889 for Apple Remote Desktop and 3.6 for UltraVNC.
+ */
+function negotiateVersion(banner: string): RfbVersion {
+	const match = /^RFB (\d{3})\.(\d{3})\n$/.exec(banner);
+	if (!match) throw new Error("Unsupported RFB version");
+	const major = Number(match[1]);
+	const minor = Number(match[2]);
+	if (major > 3 || (major === 3 && minor >= 8)) return "3.8";
+	if (major === 3 && minor === 7) return "3.7";
+	if (major === 3 && minor >= 3) return "3.3";
+	throw new Error("Unsupported RFB version");
 }
 
 // The legacy protocol reverses key bits within each password byte.
