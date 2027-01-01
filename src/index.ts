@@ -8,7 +8,11 @@ import { loadOvhConfig } from "./providers/ovh/config.js";
 import { OvhProvider } from "./providers/ovh/provider.js";
 
 const provider = new OvhProvider(loadOvhConfig(), { publicIp: process.env.OVH_PUBLIC_IP });
-const server = startHttpServer(createConsoleService(provider), {
+const decodeTimeout = process.env.KVM_DECODE_TIMEOUT_MS;
+const service = createConsoleService(provider, {
+	decodeTimeout: decodeTimeout ? Number(decodeTimeout) : undefined,
+});
+const server = startHttpServer(service, {
 	port: Number(process.env.PORT ?? 3001),
 	host: process.env.MCP_HOST,
 	token: process.env.MCP_AUTH_TOKEN,

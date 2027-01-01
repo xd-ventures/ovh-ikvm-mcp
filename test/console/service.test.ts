@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { PNG } from "pngjs";
 import { createConsoleService } from "../../src/console/service.js";
 import type { ConsoleAccess } from "../../src/console/types.js";
+import { clearDecoderCache } from "../../src/kvm/decoder-fetcher.js";
 import type { Provider } from "../../src/providers/types.js";
 import { ConsoleError } from "../../src/shared/errors.js";
 import { MockBmcServer } from "../helpers/mock-bmc-server.js";
@@ -75,7 +76,7 @@ describe("console service", () => {
 				},
 				getConsoleAccess: () => pending.promise,
 			},
-			1,
+			{ maxCaptures: 1 },
 		);
 		const capture = service.getScreenshot("one");
 		await expect(service.getScreenshot("two")).rejects.toThrow("busy");
@@ -85,7 +86,7 @@ describe("console service", () => {
 	});
 
 	it("reports the deadline instead of the error it caused", async () => {
-		const service = createConsoleService(stalledProvider, 4, 50);
+		const service = createConsoleService(stalledProvider, { timeoutMs: 50 });
 		for (const [promise, message] of [
 			[service.getScreenshot("one"), "Console capture timed out"],
 			[service.listServers(), "Server list timed out"],
@@ -126,4 +127,61 @@ describe("console service", () => {
 			vnc.stop();
 		}
 	});
+
+	it("passes the configured decode timeout to the KVM driver", async () => {
+		const bmc = new MockBmcServer({
+			width: 8,
+			height: 8,
+			decoder: `function Decoder() {}
+Decoder.prototype.setImageBuffer = function() {};
+Decoder.prototype.decode = function() { throw new Error("stop"); };`,
+		});
+		const viewerUrl = `${bmc.start()}/viewer`;
+		const log = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const service = createConsoleService(
+				{ ...stalledProvider, getConsoleAccess: async () => ({ protocol: "ami-ivtp", viewerUrl }) },
+				{ decodeTimeout: 1_234 },
+			);
+			await expect(service.getScreenshot("one")).rejects.toThrow("AST2500 decoder failed");
+			expect(String(log.mock.calls[0]?.[0])).toContain("budget=1234ms");
+		} finally {
+			log.mockRestore();
+			bmc.stop();
+			clearDecoderCache();
+		}
+	});
+
+	it("rejects a decode timeout that is not whole milliseconds or outlasts the console deadline", () => {
+		for (const decodeTimeout of [0, -1, 2.5, Number.NaN, 178_000])
+			expect(() => createConsoleService(stalledProvider, { decodeTimeout })).toThrow(
+				"Invalid KVM_DECODE_TIMEOUT_MS",
+			);
+		expect(() =>
+			createConsoleService(stalledProvider, { timeoutMs: 10_000, decodeTimeout: 8_000 }),
+		).toThrow("Invalid KVM_DECODE_TIMEOUT_MS");
+		expect(() => createConsoleService(stalledProvider, { decodeTimeout: 175_000 })).not.toThrow();
+	});
+
+	it("refuses to start with an invalid KVM_DECODE_TIMEOUT_MS", async () => {
+		const entry = new URL("../../src/index.ts", import.meta.url).pathname;
+		for (const value of ["90s", "0"]) {
+			const child = Bun.spawn([process.execPath, "--no-env-file", entry], {
+				env: {
+					OVH_APPLICATION_KEY: "key",
+					OVH_APPLICATION_SECRET: "secret",
+					OVH_CONSUMER_KEY: "consumer",
+					OVH_PUBLIC_IP: "203.0.113.1",
+					PORT: "0",
+					KVM_DECODE_TIMEOUT_MS: value,
+				},
+				stdout: "ignore",
+				stderr: "pipe",
+				timeout: 5_000,
+			});
+			const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+			expect(code).not.toBe(0);
+			expect(stderr).toContain("Invalid KVM_DECODE_TIMEOUT_MS");
+		}
+	}, 15_000);
 });

@@ -112,6 +112,7 @@ Point a Streamable HTTP MCP client at `http://127.0.0.1:3001/mcp`. The process b
 | `PORT` | `3001` | HTTP port |
 | `MCP_AUTH_TOKEN` | unset | Shared bearer token, at least 32 characters. Generate with `openssl rand -hex 32`. |
 | `OVH_PUBLIC_IP` | automatic | Outbound IP to allow for IPMI. Set this to skip the lookup through `api.ipify.org`. |
+| `KVM_DECODE_TIMEOUT_MS` | sized from the frame | Fixed AST2500 decode budget in milliseconds, below 178000. Raise it on slow hosts when captures fail with `stage=interrupted`, see [troubleshooting](TROUBLESHOOTING.md#ast2500-decoder-errors). |
 
 When a token is configured, send `Authorization: Bearer <token>` on every request to `/mcp`, including initialization and session deletion. Use the client's secret store. Keep the token out of shared configuration files. The server provides plain HTTP. Use a private tunnel or a trusted TLS proxy for remote access. See [security and trust boundaries](SECURITY.md).
 

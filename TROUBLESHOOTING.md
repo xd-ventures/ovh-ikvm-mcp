@@ -222,7 +222,7 @@ The driver downloads the script from the viewer origin and runs it in [a QuickJS
 | --- | --- |
 | `load` | The script did not define a decoder. A login page can cause this, so the next capture downloads the script again. |
 | `decode` | The decoder threw or reported an exception for this frame. The firmware catches its own errors, so this can include running out of memory. |
-| `interrupted` | The execution budget expired. The budget is 2 seconds plus 0.02 ms per pixel, up to 60 seconds. |
+| `interrupted` | The execution budget expired. The budget is 2 seconds plus 0.02 ms per pixel, up to 60 seconds. On a slow host, set `KVM_DECODE_TIMEOUT_MS` to a fixed budget, for example `90000`. It must stay below 178000 so the decoder stops before the 180-second console deadline. |
 | `memory` | The decoder exceeded the memory limit. |
 | `output` | The decoder did not return a complete frame. |
 | `process` | The decoder process could not start or exited unexpectedly. |
