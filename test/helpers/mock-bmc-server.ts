@@ -377,21 +377,15 @@ Decoder.prototype.decode = function(header, buffer) {
 
 var dec = new Decoder();
 self.queue = [];
-self.debug = "";
-self.decodeTimer = null;
-self.addEventListener('message', function(e) {
-	self.queue.push({ buffer: e.data.buffer, header: e.data.header });
-	if (self.decodeTimer != null) clearTimeout(self.decodeTimer);
+self.addEventListener('message', function(event) {
+	self.queue.push(event.data);
 	decompress();
 });
 
 function decompress() {
-	if (self.queue.length) {
-		var data = self.queue.shift();
-		dec.decode(data.header, data.buffer);
-		self.postMessage({ cmd: 'draw', ibuf: dec.imageBuffer });
-		self.decodeTimer = setTimeout(decompress, 1);
-	}
+	while (self.queue.length) dec.decode(self.queue[0].header, self.queue.shift().buffer);
+	self.postMessage({ cmd: 'draw' });
+	setTimeout(decompress, 1);
 }
 
 function stack_trace(e) {

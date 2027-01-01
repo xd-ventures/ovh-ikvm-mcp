@@ -27,7 +27,10 @@ Decoder.prototype.decode = function(info, words) {
 };
 `;
 
-/** Mirrors the structure of the firmware's decode_worker.js, which is written for a Web Worker. */
+/**
+ * Has the shape of the firmware's decode_worker.js, a Web Worker script. Its top level creates a
+ * decoder and a message queue, and its error handler posts the stack.
+ */
 const firmware = `
 var instances = 0;
 var Decoder = function() {
@@ -51,26 +54,17 @@ Decoder.prototype = {
 };
 var dec = new Decoder();
 self.queue = [];
-self.debug = "";
 self.decodeTimer = null;
-self.addEventListener('message', function(e) {
- if (e.data.cmd == 'imageBuffer') {
-  dec.setImageBuffer(e.data.imageBuffer);
- } else {
-  self.queue.push({ buffer: e.data.buffer, header: e.data.header });
-  if (self.decodeTimer != null) clearTimeout(self.decodeTimer);
-  decompress();
- }
+self.addEventListener('message', function(event) {
+ self.queue.push(event.data);
+ clearTimeout(self.decodeTimer);
+ decompress();
 });
 function decompress() {
- if (self.queue.length) {
-  var data = self.queue.shift();
-  dec.decode(data.header, data.buffer);
-  self.postMessage({ cmd: 'draw', ibuf: dec.imageBuffer });
-  self.decodeTimer = setTimeout(decompress, 1);
- }
+ while (self.queue.length) dec.decode(self.queue[0].header, self.queue.shift().buffer);
+ self.postMessage({ cmd: 'draw' });
+ self.decodeTimer = setTimeout(decompress, 1);
 }
-function static_log(str) { self.postMessage({ cmd: 'debug', args: str }); }
 function stack_trace(e) { self.postMessage({ cmd: 'exception', ex: e.stack }); }
 decompress();
 `;
