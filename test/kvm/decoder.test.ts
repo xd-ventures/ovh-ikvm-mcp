@@ -187,11 +187,8 @@ describe("isolated AST2500 decoder", () => {
 			expect(
 				await stageOf({ ...job, source, compressed: new ArrayBuffer(4), timeoutMs: 100 }),
 			).toBe("interrupted");
-			// A surviving worker thread would keep a core busy for many minutes.
-			const before = process.cpuUsage();
-			await Bun.sleep(500);
-			const { user, system } = process.cpuUsage(before);
-			expect(user + system).toBeLessThan(200_000);
+			// A surviving decoder process would keep a core busy for many minutes. Only Linux exposes it.
+			expect(decoderProcesses()).toEqual([]);
 		} finally {
 			log.mockRestore();
 		}
