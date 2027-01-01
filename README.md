@@ -1,46 +1,30 @@
 # ovh-ikvm-mcp
 
 [![CI](https://github.com/xd-ventures/ovh-ikvm-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xd-ventures/ovh-ikvm-mcp/actions/workflows/ci.yml)
-[![Docker](https://github.com/xd-ventures/ovh-ikvm-mcp/actions/workflows/docker.yml/badge.svg)](https://github.com/xd-ventures/ovh-ikvm-mcp/actions/workflows/docker.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-MCP server that gives LLMs visual access to bare metal server consoles via iKVM/IPMI. Capture screenshots of remote server screens for AI-powered debugging of bare metal deployments.
+Read the console of an OVH dedicated server from an MCP client. For example, when a Talos node stops responding during boot, an agent can inspect the last message on the screen without SSH or a working cluster network.
 
-## Overview
+The server exposes two tools over Streamable HTTP. They list servers and capture images. Keyboard, mouse and power controls are outside the current tool set.
 
-This MCP (Model Context Protocol) server exposes bare metal server iKVM consoles as tools that LLMs can use. An LLM can list available servers and request screenshots of their console output — useful for debugging boot issues, kernel panics, network misconfigurations, and other problems visible on the server screen.
+### How capture works
 
-### How it works
+1. The OVH provider requests temporary HTML5 IPMI access for the server's outbound IP and waits for the task to finish.
+2. The AMI driver establishes a BMC session, gets a one-time token and connects to the IVTP WebSocket.
+3. The driver assembles an AST2500 frame. A worker runs the BMC's decoder in a fresh QuickJS WebAssembly runtime with memory and execution limits.
+4. MCP returns a PNG. By default the server doubles each dimension and boosts brightness for console text.
 
-```
-LLM ──MCP──► ikvm-mcp server ──OVH API──► get viewer URL
-                    │
-                    ├──KVM WebSocket──► extract JPEG frame ──► PNG screenshot (AMI/ASRockRack BMC)
-                    └──VNC/RFB over WebSocket──► capture framebuffer ──► PNG screenshot (standard VNC)
-```
-
-1. The MCP server authenticates with the cloud provider API (OVH)
-2. Requests an iKVM/IPMI HTML5 console session
-3. Establishes a BMC session (extracts session cookie and CSRF token from the viewer page)
-4. Connects to the KVM WebSocket, receives JPEG video frames
-5. Extracts the first complete JPEG frame and converts it to PNG
-6. Returns the image to the LLM via MCP
-
-### Supported providers
-
-| Provider | Status |
-|----------|--------|
-| OVH      | Supported |
+OVH with AMI/ASRockRack is the configured integration. A separate RFB-over-WebSocket driver is tested locally and available to provider implementations. MCP clients can only request a server by ID.
 
 ## MCP Tools
 
 ### `list_servers`
 
-List all available bare metal servers with iKVM/IPMI access.
+List the dedicated servers visible to the OVH credentials. The inventory does not check IPMI availability on each machine.
 
-**Parameters:** none
+This tool takes no arguments.
 
-**Returns:** JSON array of server objects:
+The JSON result contains server records like this one.
 
 ```json
 [
@@ -58,20 +42,18 @@ List all available bare metal servers with iKVM/IPMI access.
 
 Capture a screenshot of a server's iKVM/IPMI console screen. Returns a PNG image optimized for LLM vision (2x upscale + brightness boost). Set `raw=true` to get the original unprocessed image.
 
-**Parameters:**
-
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `serverId` | string | *(required)* | Server identifier (e.g., `ns1234567.ip-1-2-3.eu`) |
 | `raw` | boolean | `false` | Return the raw screenshot without LLM optimization |
 
-**Returns:** PNG image content block (base64-encoded)
+The result is a base64-encoded MCP image block with MIME type `image/png`.
 
 ## Setup
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) >= 1.0
+- [Bun](https://bun.sh) 1.5.0 (see [`.bun-version`](.bun-version))
 - OVH API credentials (Application Key, Application Secret, Consumer Key)
 
 ### OVH API credentials
@@ -102,7 +84,7 @@ curl -X POST https://eu.api.ovh.com/1.0/auth/credential \
 ```bash
 git clone https://github.com/xd-ventures/ovh-ikvm-mcp.git
 cd ovh-ikvm-mcp
-bun install
+bun install --frozen-lockfile --ignore-scripts
 ```
 
 ### Configuration
@@ -122,58 +104,46 @@ export OVH_CONSUMER_KEY="your-consumer-key"
 bun start
 ```
 
-The server starts on `http://localhost:3001/mcp` by default.
+Point a Streamable HTTP MCP client at `http://127.0.0.1:3001/mcp`. The process binds to loopback by default. Local clients can access every server the configured OVH keys allow. Set a token even on loopback if other users share the host.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MCP_HOST` | `127.0.0.1` | Bind address. A non-loopback listener requires a token. |
+| `PORT` | `3001` | HTTP port |
+| `MCP_AUTH_TOKEN` | unset | Shared bearer token, at least 32 characters. Generate with `openssl rand -hex 32`. |
+| `OVH_PUBLIC_IP` | automatic | Outbound IP to allow for IPMI. Set this to skip the lookup through `api.ipify.org`. |
+
+When a token is configured, send `Authorization: Bearer <token>` on every request to `/mcp`, including initialization and session deletion. Use the client's secret store. Keep the token out of shared configuration files. The server provides plain HTTP. Use a private tunnel or a trusted TLS proxy for remote access. See [security and trust boundaries](SECURITY.md).
 
 ### Docker
 
-A pre-built image is published to GitHub Container Registry on every push to `main`.
+The image listens on `0.0.0.0` inside the container. **Upgrading an existing deployment requires setting `MCP_AUTH_TOKEN` and configuring the client to send it.** Publish the port on host loopback only. With the OVH environment variables already exported, run the following in a shell.
 
 ```bash
-docker run --rm \
-  -e OVH_ENDPOINT=eu \
-  -e OVH_APPLICATION_KEY=your-app-key \
-  -e OVH_APPLICATION_SECRET=your-app-secret \
-  -e OVH_CONSUMER_KEY=your-consumer-key \
-  -p 3001:3001 \
+export MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  -e OVH_ENDPOINT -e OVH_APPLICATION_KEY -e OVH_APPLICATION_SECRET -e OVH_CONSUMER_KEY \
+  -e MCP_AUTH_TOKEN -e OVH_PUBLIC_IP -p 127.0.0.1:3001:3001 \
   ghcr.io/xd-ventures/ovh-ikvm-mcp:latest
 ```
 
-The container runs as a non-root user and includes a health check on `/health`.
-
-You can also build the image locally:
+The container runs as a non-root user. `GET /health` checks the HTTP process without using any OVH credentials. A local build and smoke test use dummy credentials and a container without external networking.
 
 ```bash
-docker build -t ovh-ikvm-mcp .
-docker run --rm -e OVH_ENDPOINT=eu -e OVH_APPLICATION_KEY=... -e OVH_APPLICATION_SECRET=... -e OVH_CONSUMER_KEY=... -p 3001:3001 ovh-ikvm-mcp
+docker build -t ovh-ikvm-mcp:ci .
+bash scripts/check-container.sh
 ```
 
-### Using with AI Coding Agents
+### Using with AI coding agents
 
-The server uses **Streamable HTTP** transport (not stdio), so all agents connect to it over HTTP. Start the server first, then configure your agent to point at it.
-
-**1. Start the server:**
-
-```bash
-cd ovh-ikvm-mcp
-export OVH_ENDPOINT="eu"
-export OVH_APPLICATION_KEY="your-app-key"
-export OVH_APPLICATION_SECRET="your-app-secret"
-export OVH_CONSUMER_KEY="your-consumer-key"
-bun start
-```
-
-You should see: `ikvm-mcp server listening on http://localhost:3001/mcp`
-
-**2. Configure your agent** (pick one):
-
----
+The following client examples assume local execution with the default settings.
 
 #### Claude Code
 
 Register via the CLI:
 
 ```bash
-claude mcp add ikvm --transport http http://localhost:3001/mcp
+claude mcp add ikvm --transport http http://127.0.0.1:3001/mcp
 ```
 
 Or add to your project's `.mcp.json` so teammates get it automatically:
@@ -183,7 +153,7 @@ Or add to your project's `.mcp.json` so teammates get it automatically:
   "mcpServers": {
     "ikvm": {
       "type": "http",
-      "url": "http://localhost:3001/mcp"
+      "url": "http://127.0.0.1:3001/mcp"
     }
   }
 }
@@ -209,7 +179,7 @@ Add to your Claude Desktop MCP config:
 {
   "mcpServers": {
     "ikvm": {
-      "url": "http://localhost:3001/mcp"
+      "url": "http://127.0.0.1:3001/mcp"
     }
   }
 }
@@ -227,7 +197,7 @@ Add to `.cursor/mcp.json` in your project root (or `~/.cursor/mcp.json` for glob
 {
   "mcpServers": {
     "ikvm": {
-      "url": "http://localhost:3001/mcp"
+      "url": "http://127.0.0.1:3001/mcp"
     }
   }
 }
@@ -245,7 +215,7 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 {
   "mcpServers": {
     "ikvm": {
-      "serverUrl": "http://localhost:3001/mcp"
+      "serverUrl": "http://127.0.0.1:3001/mcp"
     }
   }
 }
@@ -290,98 +260,32 @@ and one with raw=true. Compare the readability.
 ## Development
 
 ```bash
-# Install dependencies
-bun install
-
-# Run tests
-bun test
-
-# Run with watch mode
-bun run dev
-
-# Type check
-bun run typecheck
-
-# Lint
-bun run lint
-
-# Lint and auto-fix
-bun run lint:fix
-
-# Format
-bun run format
+bun install --frozen-lockfile --ignore-scripts
+bun run check
+bun test --no-env-file --coverage
+bun audit --prod --audit-level=high
 ```
 
-### Testing
+The default tests use local fixtures. The HTTP integration test exercises the MCP SDK, OVH task polling, BMC authentication, IVTP and PNG pixels in both modes. The fixture implements a small decoder with a known color payload. Only the opt-in [live test](TROUBLESHOOTING.md#live-testing) uses a hardware decoder.
 
-Tests use Bun's built-in test runner with:
+Pull requests also build and smoke-test the container. On `main`, CI publishes the tested image to GHCR after checks pass.
 
-- **Mock BMC server** — simulates ASRockRack/AMI BMC with session auth and JPEG frame WebSocket
-- **Test VNC server** — minimal RFB server serving a known image for VNC client tests
-- **Mock OVH API** — simulates OVH REST API endpoints with auth validation
-- **In-memory MCP transport** — tests MCP tool invocation without HTTP overhead
+## Extending the server
 
-Run the full verification suite:
+| Component | Responsibility |
+| --- | --- |
+| [Provider](src/providers/types.ts) | Inventory and temporary console credentials for a server ID |
+| [Console service](src/console/service.ts) | Select the driver by protocol, enforce concurrency limits and pass cancellation through |
+| [AMI driver](src/kvm/screenshot.ts) | BMC session, IVTP packet assembly, AST2500 decoding |
+| [RFB driver](src/vnc/screenshot.ts) | RFB 3.3, 3.7 and 3.8 over WebSocket with Raw and CopyRect encodings |
+| [MCP tools](src/mcp/server.ts) | Input validation, PNG presentation and controlled error messages |
+| [HTTP endpoint](src/mcp/http.ts) | Origin checks, bearer authentication and MCP session lifecycle |
 
-```bash
-bun run typecheck && bun run lint && bun test
-```
+To add a provider, implement `listServers` and `getConsoleAccess`. The latter returns a [typed connection description](src/console/types.ts) for each server. A single provider can use multiple protocols, as shown in the [service test](test/console/service.test.ts). Wire the provider into [the entry point](src/index.ts).
 
-## Architecture
+To add a protocol, extend `ConsoleAccess`, implement a driver returning a `Screenshot` and add a case to `capture`. Use a local fixture that checks authentication, cancellation, frame bounds and the resulting pixels. Keep hostnames, cookies and passwords out of MCP arguments and responses.
 
-```
-src/
-├── index.ts              # Entry point — Bun HTTP server with MCP transport
-├── kvm/
-│   ├── types.ts          # KVM/BMC session types
-│   ├── bmc-session.ts    # BMC session establishment (cookie + CSRF extraction)
-│   ├── screenshot.ts     # KVM screenshot: IVTP WebSocket → AST2500 decode → PNG
-│   ├── optimize.ts       # LLM vision optimization (2x upscale + brightness boost)
-│   └── decoder-fetcher.ts # Runtime fetcher for AST2500 decoder from BMC
-├── vnc/
-│   ├── rfb-client.ts     # VNC/RFB protocol client over WebSocket
-│   ├── encodings.ts      # RFB framebuffer encoding decoders (Raw, CopyRect)
-│   ├── types.ts          # RFB protocol types and constants
-│   └── screenshot.ts     # High-level: connect → capture → PNG encode
-├── providers/
-│   ├── types.ts          # Provider interface (listServers, getScreenshot)
-│   └── ovh/
-│       ├── api.ts        # OVH API client with request signing
-│       ├── provider.ts   # OVH provider implementation
-│       └── types.ts      # OVH-specific types
-└── mcp/
-    └── server.ts         # MCP server setup + tool definitions
-```
-
-### Provider interface
-
-Adding a new provider means implementing the `Provider` interface:
-
-```typescript
-interface Provider {
-  name: string;
-  listServers(): Promise<Server[]>;
-  getScreenshot(serverId: string): Promise<Buffer>;
-}
-```
-
-### AMI KVM client
-
-OVH servers use ASRockRack/AMI BMC firmware with a proprietary WebSocket KVM protocol at `wss://<host>/kvm`. The KVM client:
-
-1. Fetches the viewer redirect page and extracts the `QSESSIONID` cookie and `garc` CSRF token
-2. Connects to the KVM WebSocket endpoint
-3. Scans incoming binary messages for JPEG SOI (`0xFFD8`) / EOI (`0xFFD9`) markers
-4. Extracts the first complete JPEG frame and converts it to PNG
-
-### VNC/RFB client
-
-The VNC client connects directly to the WebSocket endpoint exposed by iKVM viewers that use standard VNC, performing the RFB protocol handshake (version negotiation, security, framebuffer request) without needing a headless browser.
-
-Supported RFB features:
-- Protocol versions: 3.3, 3.7, 3.8
-- Security: None, VNC Authentication (DES challenge-response)
-- Encodings: Raw, CopyRect
+Future interactive drivers will need explicit input capabilities and session ownership. Keep raw screen coordinates separate from the scaled image shown to the model. The current service opens a new connection for each capture.
 
 ## Acknowledgments
 

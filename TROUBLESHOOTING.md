@@ -16,7 +16,7 @@ OVH API ──► viewer URL (with ?token=QSESSIONID)
      ├── 2. Fetch /viewer.html with Cookie: QSESSIONID=...
      │       → Activates the session on the BMC
      │
-     ├── 3. POST /api/kvm/token with Cookie + X-CSRFTOKEN headers
+     ├── 3. GET /api/kvm/token with Cookie + X-CSRFTOKEN headers
      │       → Returns { client_ip, token, session }
      │       → token is one-time-use — must connect WebSocket immediately
      │
@@ -203,7 +203,7 @@ The viewer URL may have changed format. Check:
 2. Does the response include a `Set-Cookie: QSESSIONID=` header?
 3. Does the HTML body contain `document.cookie = "QSESSIONID=..."`?
 
-### "KVM session validation failed (code: 0)"
+### "KVM session validation failed"
 
 The KVM token is one-time-use. Each call to `/api/kvm/token` generates a new one. If you called it twice, the first token is invalidated. Ensure you connect the WebSocket immediately after obtaining the token.
 
@@ -216,22 +216,33 @@ Check that:
 
 ### AST2500 decoder errors
 
-The vendored `decode_worker.js` uses non-strict JavaScript (`delete` on variables, etc.). It must be loaded via `new Function()`, not `import`. See `src/kvm/screenshot.ts:getDecoder()` for the loading pattern.
+The driver downloads the script from the viewer origin and runs it in [a QuickJS worker](src/kvm/decoder-worker.ts). The script uses non-strict JavaScript. A failure may indicate incompatible firmware, a partial frame or a resource limit. Record the firmware version and the failing stage. Restart the server to clear cached source after a firmware change.
+
+Never paste a viewer URL, session cookie, token, raw viewer page or screenshot into a public report. Never run downloaded decoder source directly in the host runtime.
+
+### HTTP errors
+
+| Status | Check |
+| --- | --- |
+| 401 | Send the configured bearer token on every request. |
+| 403 | Connect to the local listener through its actual port. Browser Origin must match the loopback authority. |
+| 404 on an established session | Initialize a fresh MCP session after expiration or restart. |
+| 413 | The JSON request exceeds 64 KiB. |
+| 503 | Close unused MCP sessions and retry. |
+
+### Console busy
+
+Only one capture runs for a given server ID at a time. Wait for the previous capture to finish before retrying. An OVH task can take up to 40 polls, with a three-second interval between polls. Allow the MCP client enough time for the task and the capture.
 
 ## Live Testing
 
-Run the live integration test (requires OVH credentials):
+`bun test` uses local fixtures, even if OVH credentials are present. To test hardware, export the OVH credentials described in [the setup guide](README.md#configuration) and explicitly select a server you are authorized to access.
 
 ```bash
-export OVH_ENDPOINT="eu"
-export OVH_APPLICATION_KEY="..."
-export OVH_APPLICATION_SECRET="..."
-export OVH_CONSUMER_KEY="..."
-bun test test/integration/mcp-live.test.ts
+export OVH_TEST_SERVER_ID="ns1234567.ip-1-2-3.eu"
+bun run test:live
 ```
 
-Run the KVM probe script for quick connectivity debugging:
+This checks inventory and requests two temporary IPMI grants for the selected machine, one for each image mode. The test checks PNG decoding and dimensions. Confirm actual console text visually through an MCP client when testing a firmware revision.
 
-```bash
-bun run scripts/probe-kvm.ts
-```
+For a single direct probe with the same environment variables, run `bun run scripts/probe-kvm.ts`. It prints the image dimensions on success and discards the frame.

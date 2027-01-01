@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
+import type { ConsoleAccess } from "../console/types.js";
+
 /**
  * Provider interface — abstraction over bare metal server providers.
  * Each provider (OVH, Hetzner, etc.) implements this interface.
@@ -24,11 +26,8 @@ export interface Provider {
 	readonly name: string;
 
 	/** List all servers accessible with the configured credentials. */
-	listServers(): Promise<Server[]>;
+	listServers(signal?: AbortSignal): Promise<Server[]>;
 
-	/**
-	 * Capture a screenshot of the server's iKVM/IPMI console.
-	 * Returns PNG image data.
-	 */
-	getScreenshot(serverId: string): Promise<Buffer>;
+	/** Resolve a provider ID into a temporary connection, without opening it. */
+	getConsoleAccess(serverId: string, signal?: AbortSignal): Promise<ConsoleAccess>;
 }

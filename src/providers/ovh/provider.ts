@@ -1,127 +1,145 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
-/**
- * OVH provider — implements the Provider interface for OVH dedicated servers.
- */
-
-import { captureKvmScreenshot } from "../../kvm/screenshot.js";
+import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod/v4";
+import type { ConsoleAccess } from "../../console/types.js";
+import { ConsoleError } from "../../shared/errors.js";
+import { fetchText, parseJson } from "../../shared/http.js";
 import type { Provider, Server } from "../types.js";
 import { OvhApiClient } from "./api.js";
-import type { OvhConfig, OvhDedicatedServer, OvhIpmiAccess, OvhTask } from "./types.js";
+import type { OvhConfig } from "./types.js";
 
-const DEFAULT_POLL_INTERVAL = 3_000;
-const DEFAULT_POLL_MAX_ATTEMPTS = 40; // 40 * 3s = 2 minutes max
+const serviceName = z
+	.string()
+	.max(253)
+	.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+const serverDetails = z.object({
+	name: z.string().optional(),
+	datacenter: z.string().nullish(),
+	ip: z.string().nullish(),
+});
+const taskCreated = z.object({ taskId: z.number().int().positive() });
+const taskState = z.object({
+	status: z.enum(["init", "todo", "doing", "done", "cancelled", "customerError", "ovhError"]),
+});
+const grant = z.object({ value: z.string().max(8192) });
+const publicAddress = z.object({
+	ip: z
+		.string()
+		.max(64)
+		.refine((ip) => isIP(ip) > 0),
+});
+
+function validate<T>(schema: z.ZodType<T>, data: unknown): T {
+	const result = schema.safeParse(data);
+	if (!result.success) throw new ConsoleError("Invalid OVH response");
+	return result.data;
+}
 
 export interface OvhProviderOptions {
-	/** Override poll interval in ms (for testing) */
-	pollInterval?: number;
-	/** Override max poll attempts (for testing) */
-	pollMaxAttempts?: number;
-	/** Override public IP detection */
-	publicIp?: string;
+	readonly pollInterval?: number;
+	readonly pollMaxAttempts?: number;
+	readonly publicIp?: string;
 }
 
 export class OvhProvider implements Provider {
 	readonly name = "ovh";
 	private readonly api: OvhApiClient;
-	private readonly pollInterval: number;
-	private readonly pollMaxAttempts: number;
-	private readonly publicIp?: string;
+	private readonly allowLocalViewer: boolean;
 	private initialized = false;
 
-	constructor(config: OvhConfig, options?: OvhProviderOptions) {
+	constructor(
+		config: OvhConfig,
+		private readonly options: OvhProviderOptions = {},
+	) {
 		this.api = new OvhApiClient(config);
-		this.pollInterval = options?.pollInterval ?? DEFAULT_POLL_INTERVAL;
-		this.pollMaxAttempts = options?.pollMaxAttempts ?? DEFAULT_POLL_MAX_ATTEMPTS;
-		this.publicIp = options?.publicIp;
+		// Only local mock API instances may issue a local HTTP viewer grant.
+		this.allowLocalViewer =
+			!!config.baseUrl && ["localhost", "127.0.0.1"].includes(new URL(config.baseUrl).hostname);
+		if (
+			options.publicIp !== undefined &&
+			!publicAddress.safeParse({ ip: options.publicIp }).success
+		)
+			throw new Error("Invalid OVH_PUBLIC_IP");
 	}
 
-	private async ensureInit(): Promise<void> {
+	private async ensureInit(signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		if (!this.initialized) {
-			await this.api.syncTime();
+			await this.api.syncTime(signal);
 			this.initialized = true;
 		}
 	}
 
-	async listServers(): Promise<Server[]> {
-		await this.ensureInit();
-
-		const serviceNames = await this.api.get<string[]>("/dedicated/server");
+	async listServers(signal?: AbortSignal): Promise<Server[]> {
+		await this.ensureInit(signal);
+		const ids = validate(
+			z.array(serviceName),
+			await this.api.get("/dedicated/server", undefined, signal),
+		);
 		const servers: Server[] = [];
-
-		for (const name of serviceNames) {
-			const details = await this.api.get<OvhDedicatedServer>(`/dedicated/server/${name}`);
+		for (const id of ids) {
+			const details = validate(
+				serverDetails,
+				await this.api.get(`/dedicated/server/${id}`, undefined, signal),
+			);
 			servers.push({
-				id: name,
-				name: details.name || name,
+				id,
+				name: details.name || id,
 				provider: this.name,
-				datacenter: details.datacenter,
-				ip: details.ip,
+				datacenter: details.datacenter ?? undefined,
+				ip: details.ip ?? undefined,
 			});
 		}
-
 		return servers;
 	}
 
-	async getScreenshot(serverId: string): Promise<Buffer> {
-		await this.ensureInit();
-
-		// 1. Request iKVM HTML5 access
-		const myIp = this.publicIp ?? (await this.getPublicIp());
-		const task = await this.api.post<OvhTask>(
-			`/dedicated/server/${serverId}/features/ipmi/access`,
-			{
-				type: "kvmipHtml5URL",
-				ttl: 15,
-				ipToAllow: myIp,
-			},
+	async getConsoleAccess(serverId: string, signal?: AbortSignal): Promise<ConsoleAccess> {
+		if (!serviceName.safeParse(serverId).success) throw new ConsoleError("Invalid OVH server ID");
+		await this.ensureInit(signal);
+		const ipToAllow = this.options.publicIp ?? (await this.getPublicIp(signal));
+		const path = `/dedicated/server/${serverId}/features/ipmi/access`;
+		const type = "kvmipHtml5URL";
+		const { taskId } = validate(
+			taskCreated,
+			await this.api.post(path, { type, ttl: 15, ipToAllow }, signal),
 		);
-
-		// 2. Wait for task completion
-		await this.waitForTask(serverId, task.taskId);
-
-		// 3. Get the viewer URL
-		const access = await this.api.get<OvhIpmiAccess>(
-			`/dedicated/server/${serverId}/features/ipmi/access`,
-			{ type: "kvmipHtml5URL" },
-		);
-
-		// 4. Capture screenshot via AMI KVM WebSocket
-		const result = await captureKvmScreenshot(access.value);
-
-		return result.png;
+		await this.waitForTask(serverId, taskId, signal);
+		const { value } = validate(grant, await this.api.get(path, { type }, signal));
+		const url = URL.parse(value);
+		const local =
+			this.allowLocalViewer &&
+			url?.protocol === "http:" &&
+			["localhost", "127.0.0.1"].includes(url.hostname);
+		if (!url || url.username || url.password || (url.protocol !== "https:" && !local))
+			throw new ConsoleError("Invalid OVH viewer URL");
+		return { protocol: "ami-ivtp", viewerUrl: url.href };
 	}
 
-	/** Wait for an OVH async task to complete. */
-	private async waitForTask(serverId: string, taskId: number): Promise<void> {
-		for (let i = 0; i < this.pollMaxAttempts; i++) {
-			const task = await this.api.get<OvhTask>(`/dedicated/server/${serverId}/task/${taskId}`);
-
-			if (task.status === "done") return;
-			if (
-				task.status === "cancelled" ||
-				task.status === "customerError" ||
-				task.status === "ovhError"
-			) {
-				throw new Error(`OVH task ${taskId} failed: ${task.status} — ${task.comment}`);
-			}
-
-			await new Promise((resolve) => setTimeout(resolve, this.pollInterval));
+	private async waitForTask(serverId: string, taskId: number, signal?: AbortSignal): Promise<void> {
+		const attempts = this.options.pollMaxAttempts ?? 40;
+		for (let i = 0; i < attempts; i++) {
+			if (i > 0) await delay(this.options.pollInterval ?? 3000, undefined, { signal });
+			const path = `/dedicated/server/${serverId}/task/${taskId}`;
+			const { status } = validate(taskState, await this.api.get(path, undefined, signal));
+			if (status === "done") return;
+			if (status === "cancelled" || status === "customerError" || status === "ovhError")
+				throw new ConsoleError(`OVH task ${taskId} failed (${status})`);
 		}
-
-		throw new Error(
-			`OVH task ${taskId} timed out after ${(this.pollMaxAttempts * this.pollInterval) / 1000}s`,
-		);
+		throw new ConsoleError(`OVH task ${taskId} timed out`);
 	}
 
-	/** Get public IP of the machine running this server. */
-	private async getPublicIp(): Promise<string> {
-		const res = await fetch("https://api.ipify.org?format=json");
-		if (!res.ok) {
-			throw new Error("Failed to determine public IP");
-		}
-		const data = (await res.json()) as { ip: string };
-		return data.ip;
+	private async getPublicIp(signal?: AbortSignal): Promise<string> {
+		const { text } = await fetchText(
+			"https://api.ipify.org?format=json",
+			"Public IP lookup",
+			{ signal },
+			1024,
+		);
+		const result = publicAddress.safeParse(parseJson(text, "public IP"));
+		if (!result.success) throw new ConsoleError("Invalid public IP response");
+		return result.data.ip;
 	}
 }

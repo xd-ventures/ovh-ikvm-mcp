@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { OvhProvider } from "../../../src/providers/ovh/provider.js";
-import { MockBmcServer } from "../../helpers/mock-bmc-server.js";
+
 import { MockOvhApi } from "../../helpers/mock-ovh-api.js";
 
 describe("OvhProvider.listServers", () => {
@@ -85,170 +85,77 @@ describe("OvhProvider.listServers", () => {
 	});
 });
 
-describe("OvhProvider.getScreenshot", () => {
-	let mockApi: MockOvhApi;
-	let bmcServer: MockBmcServer;
-	let provider: OvhProvider;
-
-	beforeAll(() => {
-		// Start a mock BMC server that serves a test JPEG frame
-		bmcServer = new MockBmcServer({
-			width: 320,
-			height: 240,
-			fillColor: [255, 0, 0],
-			sessionCookie: "test-session-id",
-			csrfToken: "test-csrf",
-		});
-		const bmcUrl = bmcServer.start();
-
-		// The mock OVH API returns the BMC viewer URL
-		mockApi = new MockOvhApi({
-			servers: ["test-server"],
-			serverDetails: {
-				"test-server": {
-					name: "test-server",
-					datacenter: "sbg3",
-					ip: "1.2.3.4",
-				},
-			},
-			viewerUrls: {
-				"test-server": `${bmcUrl}/viewer`,
-			},
+describe("OvhProvider.getConsoleAccess", () => {
+	const config = {
+		endpoint: "eu",
+		applicationKey: "ak",
+		applicationSecret: "as",
+		consumerKey: "ck",
+	};
+	const options = { publicIp: "127.0.0.1", pollInterval: 1, pollMaxAttempts: 3 };
+	let api: MockOvhApi;
+	function provider(settings: ConstructorParameters<typeof MockOvhApi>[0] = {}): OvhProvider {
+		api = new MockOvhApi({ servers: ["test-server"], ...settings });
+		return new OvhProvider({ ...config, baseUrl: api.start() }, options);
+	}
+	afterEach(() => api.stop());
+	it("returns an AMI grant without connecting to the BMC", async () => {
+		const viewerUrl = "https://console.example.org/viewer?token=redacted";
+		const ovh = provider({ viewerUrls: { "test-server": viewerUrl }, autoCompleteTasks: true });
+		expect(await ovh.getConsoleAccess("test-server")).toEqual({ protocol: "ami-ivtp", viewerUrl });
+		expect(api.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+			"GET /auth/time",
+			"POST /dedicated/server/test-server/features/ipmi/access",
+			"GET /dedicated/server/test-server/task/1",
+			"GET /dedicated/server/test-server/features/ipmi/access",
+		]);
+	});
+	it.each(["", "..", "test/server", "a?query", "test#hash", "%2f", " x", "s\n", "x".repeat(256)])(
+		"rejects invalid IDs before network access (%s)",
+		async (id) => {
+			const ovh = provider();
+			await expect(ovh.getConsoleAccess(id)).rejects.toThrow("Invalid OVH server ID");
+			expect(api.requests).toHaveLength(0);
+		},
+	);
+	it("validates service names from the inventory before constructing paths", async () => {
+		const ovh = provider({ servers: ["../task"] });
+		await expect(ovh.listServers()).rejects.toThrow("Invalid OVH");
+		expect(api.requests).toHaveLength(2);
+	});
+	it("limits polling when the task never completes", async () => {
+		const ovh = provider();
+		await expect(ovh.getConsoleAccess("test-server")).rejects.toThrow("timed out");
+		expect(api.requests.filter((req) => req.path.endsWith("/task/1"))).toHaveLength(3);
+	});
+	it.each(["cancelled", "customerError", "ovhError"] as const)(
+		"stops polling on %s",
+		async (taskFailure) => {
+			const ovh = provider({ taskFailure });
+			await expect(ovh.getConsoleAccess("test-server")).rejects.toThrow(taskFailure);
+			expect(api.requests).toHaveLength(3);
+		},
+	);
+	it("honors cancellation before requesting console access", async () => {
+		const ovh = provider();
+		await expect(ovh.getConsoleAccess("test-server", AbortSignal.abort())).rejects.toThrow();
+		expect(api.requests).toHaveLength(0);
+	});
+	it("rejects a viewer URL using cleartext off the test host", async () => {
+		const ovh = provider({
 			autoCompleteTasks: true,
+			viewerUrls: { "test-server": "http://console.example.org/viewer" },
 		});
-		const apiUrl = mockApi.start();
-
-		provider = new OvhProvider(
-			{
-				endpoint: "eu",
-				applicationKey: "test-ak",
-				applicationSecret: "test-as",
-				consumerKey: "test-ck",
-				baseUrl: apiUrl,
-			},
-			{
-				publicIp: "127.0.0.1",
-				pollInterval: 10,
-				pollMaxAttempts: 5,
-			},
-		);
-	});
-
-	afterAll(() => {
-		mockApi.stop();
-		bmcServer.stop();
-	});
-
-	it("should capture a screenshot and return PNG buffer", async () => {
-		const png = await provider.getScreenshot("test-server");
-
-		expect(png).toBeInstanceOf(Buffer);
-		// PNG magic bytes
-		expect(png[0]).toBe(0x89);
-		expect(png[1]).toBe(0x50); // P
-		expect(png[2]).toBe(0x4e); // N
-		expect(png[3]).toBe(0x47); // G
+		await expect(ovh.getConsoleAccess("test-server")).rejects.toThrow("Invalid OVH");
 	});
 });
 
-describe("OvhProvider.waitForTask edge cases", () => {
-	it("should throw on task timeout when task never completes", async () => {
-		const mockApi = new MockOvhApi({
-			servers: ["timeout-server"],
-			serverDetails: {
-				"timeout-server": { name: "timeout-server", datacenter: "sbg3", ip: "1.2.3.4" },
-			},
-			viewerUrls: {},
-			autoCompleteTasks: false, // tasks stay "doing"
-		});
-		const baseUrl = mockApi.start();
-
-		const provider = new OvhProvider(
-			{
-				endpoint: "eu",
-				applicationKey: "test-ak",
-				applicationSecret: "test-as",
-				consumerKey: "test-ck",
-				baseUrl,
-			},
-			{
-				publicIp: "127.0.0.1",
-				pollInterval: 10,
-				pollMaxAttempts: 3, // only 3 attempts → fast timeout
-			},
-		);
-
-		await expect(provider.getScreenshot("timeout-server")).rejects.toThrow("timed out");
-		mockApi.stop();
-	});
-
-	it("should throw on task failure with cancelled status", async () => {
-		const mockApi = new MockOvhApi({
-			servers: ["fail-server"],
-			serverDetails: {
-				"fail-server": { name: "fail-server", datacenter: "gra1", ip: "5.6.7.8" },
-			},
-			autoCompleteTasks: false,
-		});
-		const baseUrl = mockApi.start();
-
-		const provider = new OvhProvider(
-			{
-				endpoint: "eu",
-				applicationKey: "test-ak",
-				applicationSecret: "test-as",
-				consumerKey: "test-ck",
-				baseUrl,
-			},
-			{
-				publicIp: "127.0.0.1",
-				pollInterval: 10,
-				pollMaxAttempts: 10,
-			},
-		);
-
-		// Start the getScreenshot call, then fail the task after a short delay
-		const promise = provider.getScreenshot("fail-server");
-
-		// Wait for the task to be created, then fail it
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		mockApi.failTask(1, "cancelled", "Cancelled by user");
-
-		await expect(promise).rejects.toThrow("cancelled");
-		mockApi.stop();
-	});
-
-	it("should throw on task failure with ovhError status", async () => {
-		const mockApi = new MockOvhApi({
-			servers: ["error-server"],
-			serverDetails: {
-				"error-server": { name: "error-server", datacenter: "gra1", ip: "5.6.7.8" },
-			},
-			autoCompleteTasks: false,
-		});
-		const baseUrl = mockApi.start();
-
-		const provider = new OvhProvider(
-			{
-				endpoint: "eu",
-				applicationKey: "test-ak",
-				applicationSecret: "test-as",
-				consumerKey: "test-ck",
-				baseUrl,
-			},
-			{
-				publicIp: "127.0.0.1",
-				pollInterval: 10,
-				pollMaxAttempts: 10,
-			},
-		);
-
-		const promise = provider.getScreenshot("error-server");
-
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		mockApi.failTask(1, "ovhError", "Internal error");
-
-		await expect(promise).rejects.toThrow("ovhError");
-		mockApi.stop();
-	});
+it.each(["", "0.0.0.0/0", "example.org"])("rejects invalid IP allowlist entry %s", (publicIp) => {
+	expect(
+		() =>
+			new OvhProvider(
+				{ endpoint: "eu", applicationKey: "a", applicationSecret: "s", consumerKey: "c" },
+				{ publicIp },
+			),
+	).toThrow("Invalid OVH_PUBLIC_IP");
 });

@@ -1,63 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
-/**
- * MCP server setup with tool definitions.
- */
-
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v4";
-import { optimizeForLlm } from "../kvm/optimize.js";
-import type { Provider } from "../providers/types.js";
+import { version } from "../../package.json";
+import { optimizeForLlm } from "../console/optimize.js";
+import type { ConsoleService } from "../console/service.js";
+import { ConsoleError } from "../shared/errors.js";
 
-export function createMcpServer(provider: Provider): McpServer {
-	const server = new McpServer({
-		name: "ikvm-mcp",
-		version: "0.1.0",
-	});
+function failure(error: unknown): CallToolResult {
+	// The SDK reflects thrown errors verbatim, including transport errors with viewer tokens.
+	const text = error instanceof ConsoleError ? error.message : "Console operation failed";
+	return { isError: true, content: [{ type: "text", text }] };
+}
 
-	server.tool(
+export function createMcpServer(service: ConsoleService): McpServer {
+	const server = new McpServer({ name: "ikvm-mcp", version });
+	server.registerTool(
 		"list_servers",
-		"List all available bare metal servers with iKVM/IPMI access",
-		{},
-		async () => {
-			const servers = await provider.listServers();
-			return {
-				content: [
-					{
-						type: "text",
-						text: JSON.stringify(servers, null, 2),
-					},
-				],
-			};
-		},
-	);
-
-	server.tool(
-		"get_screenshot",
-		"Capture a screenshot of a server's iKVM/IPMI console screen. Returns a PNG image optimized for LLM vision (2x upscale + brightness boost). Set raw=true to get the original unprocessed image.",
 		{
-			serverId: z.string().describe("Server identifier (e.g., 'ns1234567.ip-1-2-3.eu')"),
-			raw: z
-				.boolean()
-				.optional()
-				.default(false)
-				.describe("Return the raw screenshot without LLM optimization"),
+			description: "List available bare metal servers",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
 		},
-		async ({ serverId, raw }) => {
-			const png = await provider.getScreenshot(serverId);
-			const outputPng = raw ? png : optimizeForLlm(png);
-			return {
-				content: [
-					{
-						type: "image",
-						data: outputPng.toString("base64"),
-						mimeType: "image/png",
-					},
-				],
-			};
+		async (_args, { signal }) => {
+			try {
+				const servers = await service.listServers(signal);
+				return { content: [{ type: "text", text: JSON.stringify(servers, null, 2) }] };
+			} catch (error) {
+				return failure(error);
+			}
 		},
 	);
 
+	server.registerTool(
+		"get_screenshot",
+		{
+			description:
+				"Capture a PNG screenshot of the console. By default, scale 2x and brighten 3x. Use raw for original pixels.",
+			inputSchema: {
+				serverId: z.string().min(1).max(255).describe("Server identifier from list_servers"),
+				raw: z.boolean().default(false).describe("Return the unmodified screenshot"),
+			},
+		},
+		async ({ serverId, raw }, { signal }) => {
+			try {
+				const png = await service.getScreenshot(serverId, signal);
+				const output = raw ? png : optimizeForLlm(png);
+				return {
+					content: [{ type: "image", mimeType: "image/png", data: output.toString("base64") }],
+				};
+			} catch (error) {
+				return failure(error);
+			}
+		},
+	);
 	return server;
 }

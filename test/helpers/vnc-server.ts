@@ -17,7 +17,6 @@ import {
 interface WsData {
 	state: string;
 	serverFormat: PixelFormat;
-	challenge?: Uint8Array;
 }
 
 type Ws = ServerWebSocket<WsData>;
@@ -31,12 +30,11 @@ export interface TestVncServerOptions {
 	height?: number;
 	/** Security type */
 	security?: "none" | "vnc-auth";
-	/** VNC password (only used with vnc-auth) */
-	password?: string;
 	/** Pixel fill color [R, G, B] — fills the entire screen with this color */
 	fillColor?: [number, number, number];
 	/** RFB protocol version to advertise */
 	rfbVersion?: string;
+	beforeUpdate?: Uint8Array;
 }
 
 export class TestVncServer {
@@ -67,6 +65,7 @@ export class TestVncServer {
 		const self = this;
 
 		this.server = Bun.serve<WsData>({
+			hostname: "127.0.0.1",
 			port: this.options.port ?? 0,
 			fetch(req, server) {
 				if (
@@ -141,40 +140,33 @@ export class TestVncServer {
 	}
 
 	private handleVersion(ws: Ws, _data: Uint8Array): void {
-		// Client sent version response — send security types
-		if (this.options.security === "vnc-auth") {
-			ws.send(new Uint8Array([1, SecurityType.VncAuth]));
-			ws.data.state = "security";
+		const type = this.options.security === "vnc-auth" ? SecurityType.VncAuth : SecurityType.None;
+		if (this.options.rfbVersion === "RFB 003.003\n") {
+			ws.send(new Uint8Array([0, 0, 0, type]));
+			this.handleSecurityChoice(ws, new Uint8Array([type]));
 		} else {
-			ws.send(new Uint8Array([1, SecurityType.None]));
+			ws.send(new Uint8Array([1, type]));
 			ws.data.state = "security";
 		}
 	}
 
 	private handleSecurityChoice(ws: Ws, data: Uint8Array): void {
-		const chosen = data[0];
-
-		if (chosen === SecurityType.VncAuth) {
-			// Send 16-byte challenge
-			const challenge = new Uint8Array(16);
-			crypto.getRandomValues(challenge);
-			ws.data.challenge = challenge;
-			ws.send(challenge);
+		if (data[0] === SecurityType.VncAuth) {
+			ws.send(Uint8Array.from({ length: 16 }, (_, i) => i));
 			ws.data.state = "vnc-auth";
 		} else {
-			// None — send SecurityResult OK
-			const result = new Uint8Array(4);
-			// All zeros = success
-			ws.send(result);
+			if (!this.options.rfbVersion || this.options.rfbVersion === "RFB 003.008\n")
+				ws.send(new Uint8Array(4));
 			ws.data.state = "init";
 		}
 	}
 
-	private handleVncAuth(ws: Ws, _data: Uint8Array): void {
-		// For testing, always accept the auth response
-		const result = new Uint8Array(4);
-		ws.send(result); // success
-		ws.data.state = "init";
+	private handleVncAuth(ws: Ws, data: Uint8Array): void {
+		// Independent OpenSSL fixture for "testpass", challenge bytes 0 through 15.
+		const expected = Buffer.from("cb15988006ca0c81bcf3fdefab2c0c58", "hex");
+		const ok = expected.equals(data);
+		ws.send(new Uint8Array([0, 0, 0, ok ? 0 : 1]));
+		ws.data.state = ok ? "init" : "failed";
 	}
 
 	private handleClientInit(ws: Ws, _data: Uint8Array): void {
@@ -250,7 +242,8 @@ export class TestVncServer {
 	}
 
 	private sendFramebufferUpdate(ws: Ws, x: number, y: number, w: number, h: number): void {
-		const format = ws.data.serverFormat as PixelFormat;
+		if (this.options.beforeUpdate) ws.send(this.options.beforeUpdate);
+		const format = ws.data.serverFormat;
 		const bytesPerPixel = format.bitsPerPixel / 8;
 
 		// Extract the requested region from our RGBA pixel data and convert to requested format

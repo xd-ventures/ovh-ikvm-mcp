@@ -6,6 +6,18 @@
 |---------|--------------------|
 | 0.1.x   | :white_check_mark: |
 
+## Deployment and trust boundaries
+
+- The default listener is `127.0.0.1:3001`. Local processes can use the configured OVH account unless you set `MCP_AUTH_TOKEN`. Use a private token on shared machines. Non-loopback listeners require one at startup. All clients with that token share the same privileges.
+- The [MCP HTTP endpoint](src/mcp/http.ts) checks Origin on browser requests and checks Host on loopback. The server supports local same-origin browser requests and native clients that omit Origin. It serves plain HTTP. Keep the port private and use a TLS proxy or private tunnel for remote connections. The unauthenticated health route only returns process status.
+- Each MCP session has a random ID and expires after 30 minutes without requests. The process allows 64 sessions and accepts MCP request bodies up to 64 KiB. Session IDs identify transports. The bearer check applies to each request, including requests with a session ID.
+- Anyone with tool access can see server inventory and console contents. Screens may contain secrets or untrusted instructions. Restrict the OVH credentials and the clients that receive those images. A screenshot creates a temporary IPMI access grant and opens a BMC session. Neither MCP tool sends input or power commands.
+- The OVH API selects the viewer host. MCP requests cannot supply a URL or credentials. Production OVH grants require HTTPS. Authenticated HTTP calls disable automatic redirects. Set `OVH_PUBLIC_IP` to avoid contacting the third-party IP lookup service.
+- A capture uses at most one connection per server ID, with four concurrent captures per process. Each driver checks frame dimensions before allocation. The limit is 4,194,304 pixels with a maximum of 4,096 per side. AMI compressed frames are limited to 16 MiB.
+- Decoder source (up to 2 MiB per origin) is cached for ten minutes across at most eight origins. Each frame uses a fresh [QuickJS WebAssembly runtime](https://github.com/justjake/quickjs-emscripten) in a disposable worker. It receives frame metadata, compressed bytes and an output buffer. The runtime has a 96 MiB heap budget and a five-second execution budget. Guest code gets no network, filesystem or process API. Treat the BMC as trusted to provide accurate pixels. Isolation cannot verify what the console actually displays.
+
+See the [MCP Streamable HTTP security guidance](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http) for transport considerations.
+
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in this project, please report it

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2025 ovh-ikvm-mcp contributors
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { PNG } from "pngjs";
 import { clearDecoderCache } from "../../src/kvm/decoder-fetcher.js";
 import { captureKvmScreenshot } from "../../src/kvm/screenshot.js";
 import { MockBmcServer } from "../helpers/mock-bmc-server.js";
@@ -39,11 +40,9 @@ describe("captureKvmScreenshot", () => {
 		});
 
 		expect(result.png).toBeInstanceOf(Buffer);
-		// PNG magic bytes
-		expect(result.png[0]).toBe(0x89);
-		expect(result.png[1]).toBe(0x50); // P
-		expect(result.png[2]).toBe(0x4e); // N
-		expect(result.png[3]).toBe(0x47); // G
+		const png = PNG.sync.read(result.png);
+		expect([...png.data.subarray(0, 4)]).toEqual([255, 0, 0, 255]);
+		expect([...png.data.subarray(-4)]).toEqual([255, 0, 0, 255]);
 	});
 
 	it("should return correct image dimensions", async () => {
@@ -58,9 +57,32 @@ describe("captureKvmScreenshot", () => {
 });
 
 describe("captureKvmScreenshot error handling", () => {
+	it("recovers on the next capture when firmware served an invalid decoder", async () => {
+		const bmc = new MockBmcServer({ invalidFirstDecoder: true, width: 8, height: 8 });
+		const url = `${bmc.start()}/viewer`;
+		try {
+			await expect(captureKvmScreenshot(url)).rejects.toThrow("AST2500 decoder failed");
+			const frame = await captureKvmScreenshot(url);
+			expect(PNG.sync.read(frame.png).width).toBe(8);
+		} finally {
+			bmc.stop();
+		}
+	});
+
+	it("closes a waiting capture after its frame deadline", async () => {
+		const bmc = new MockBmcServer({ frameDelay: 100 });
+		try {
+			await expect(
+				captureKvmScreenshot(`${bmc.start()}/viewer`, { frameTimeout: 15 }),
+			).rejects.toThrow("No complete video frame");
+		} finally {
+			bmc.stop();
+		}
+	});
 	it("should throw when BMC session establishment fails", async () => {
 		// Start a server that returns a page without any session info
 		const badServer = Bun.serve({
+			hostname: "127.0.0.1",
 			port: 0,
 			fetch() {
 				return new Response("<html><body>No session here</body></html>", {

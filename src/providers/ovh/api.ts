@@ -5,6 +5,8 @@
  * OVH API client with request signing.
  */
 
+import { ConsoleError } from "../../shared/errors.js";
+import { fetchText, parseJson } from "../../shared/http.js";
 import type { OvhConfig } from "./types.js";
 
 const ENDPOINTS: Record<string, string> = {
@@ -16,6 +18,12 @@ const ENDPOINTS: Record<string, string> = {
 	"ovh-us": "https://api.us.ovhcloud.com/1.0",
 };
 
+export function ovhEndpoint(endpoint: string): string {
+	if (!Object.hasOwn(ENDPOINTS, endpoint))
+		throw new Error(`Unknown OVH endpoint. Valid: ${Object.keys(ENDPOINTS).join(", ")}`);
+	return ENDPOINTS[endpoint];
+}
+
 export class OvhApiClient {
 	private readonly baseUrl: string;
 	private readonly config: OvhConfig;
@@ -23,68 +31,46 @@ export class OvhApiClient {
 
 	constructor(config: OvhConfig) {
 		this.config = config;
-		if (config.baseUrl) {
-			this.baseUrl = config.baseUrl;
-		} else {
-			const base = ENDPOINTS[config.endpoint];
-			if (!base) {
-				throw new Error(
-					`Unknown OVH endpoint: ${config.endpoint}. Valid: ${Object.keys(ENDPOINTS).join(", ")}`,
-				);
-			}
-			this.baseUrl = base;
-		}
+		this.baseUrl = config.baseUrl ?? ovhEndpoint(config.endpoint);
 	}
 
-	/** Sync local time with OVH server time (call once before making requests). */
-	async syncTime(): Promise<void> {
-		const res = await fetch(`${this.baseUrl}/auth/time`);
-		if (!res.ok) {
-			throw new Error(`Failed to sync time: ${res.status} ${res.statusText}`);
-		}
-		const serverTime = (await res.json()) as number;
+	async syncTime(signal?: AbortSignal): Promise<void> {
+		const { text } = await fetchText(`${this.baseUrl}/auth/time`, "OVH clock", { signal }, 1024);
+		const serverTime = parseJson(text, "OVH clock");
+		if (typeof serverTime !== "number" || !Number.isSafeInteger(serverTime))
+			throw new ConsoleError("Invalid OVH clock response");
 		this.timeDelta = serverTime - Math.floor(Date.now() / 1000);
 	}
 
-	async get<T>(path: string, params?: Record<string, string>): Promise<T> {
-		let url = `${this.baseUrl}${path}`;
-		if (params) {
-			const qs = new URLSearchParams(params).toString();
-			url = `${url}?${qs}`;
-		}
-		return this.request<T>("GET", url, "");
+	async get(path: string, params?: Record<string, string>, signal?: AbortSignal): Promise<unknown> {
+		const query = params ? `?${new URLSearchParams(params)}` : "";
+		return this.request("GET", `${this.baseUrl}${path}${query}`, "", signal);
 	}
 
-	async post<T>(path: string, body?: unknown): Promise<T> {
-		const url = `${this.baseUrl}${path}`;
-		const bodyStr = body ? JSON.stringify(body) : "";
-		return this.request<T>("POST", url, bodyStr);
+	async post(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+		return this.request("POST", `${this.baseUrl}${path}`, JSON.stringify(body), signal);
 	}
 
-	private async request<T>(method: string, url: string, body: string): Promise<T> {
+	private async request(
+		method: "GET" | "POST",
+		url: string,
+		body: string,
+		signal?: AbortSignal,
+	): Promise<unknown> {
 		const timestamp = Math.floor(Date.now() / 1000) + this.timeDelta;
-		const signature = this.sign(method, url, body, timestamp);
-
-		const headers: Record<string, string> = {
-			"X-Ovh-Application": this.config.applicationKey,
-			"X-Ovh-Consumer": this.config.consumerKey,
-			"X-Ovh-Timestamp": String(timestamp),
-			"X-Ovh-Signature": signature,
-			"Content-Type": "application/json",
-		};
-
-		const res = await fetch(url, {
+		const { text } = await fetchText(url, `OVH API ${method}`, {
 			method,
-			headers,
+			signal,
 			body: body || undefined,
+			headers: {
+				"X-Ovh-Application": this.config.applicationKey,
+				"X-Ovh-Consumer": this.config.consumerKey,
+				"X-Ovh-Timestamp": String(timestamp),
+				"X-Ovh-Signature": this.sign(method, url, body, timestamp),
+				"Content-Type": "application/json",
+			},
 		});
-
-		if (!res.ok) {
-			const text = await res.text();
-			throw new Error(`OVH API ${method} ${url}: ${res.status} ${text}`);
-		}
-
-		return res.json() as Promise<T>;
+		return parseJson(text, "OVH API");
 	}
 
 	/** Compute OVH API request signature. */

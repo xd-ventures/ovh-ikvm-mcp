@@ -85,3 +85,35 @@ describe("establishBmcSession", () => {
 		});
 	});
 });
+
+it.each([
+	"file:///tmp/no",
+	"http://console.example.com",
+	"https://user:pass@console.example.com",
+	"bad",
+])("rejects unsafe viewer URL %s before fetching", async (url) => {
+	await expect(establishBmcSession(url)).rejects.toThrow("Invalid BMC viewer URL");
+});
+
+it("accepts a viewer redirect token without following the redirect", async () => {
+	using server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(req) {
+			switch (new URL(req.url).pathname) {
+				case "/viewer":
+					return Response.redirect("/other");
+				case "/viewer.html":
+					return new Response("");
+				case "/api/kvm/token":
+					if (req.headers.get("cookie") === "QSESSIONID=redirect-token")
+						return Response.json({ client_ip: "127.0.0.1", token: "test" });
+			}
+			return new Response(null, { status: 401 });
+		},
+	});
+	const session = await establishBmcSession(
+		new URL("/viewer?token=redirect-token", server.url).href,
+	);
+	expect(session.kvmToken).toBe("test");
+});

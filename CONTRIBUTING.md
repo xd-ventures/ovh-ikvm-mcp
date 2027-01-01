@@ -5,7 +5,7 @@ started.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) v1.1+
+- [Bun](https://bun.sh/) version from [`.bun-version`](.bun-version)
 - [Git](https://git-scm.com/)
 - [GitHub CLI](https://cli.github.com/) (`gh`)
 
@@ -14,14 +14,21 @@ started.
 ```bash
 git clone https://github.com/xd-ventures/ovh-ikvm-mcp.git
 cd ovh-ikvm-mcp
-bun install
+bun install --frozen-lockfile --ignore-scripts
 ```
 
-Verify everything works:
+Run the same checks as CI.
 
 ```bash
-bun run typecheck && bun run lint && bun test
+bun run typecheck
+bun run lint
+bun test --no-env-file --coverage
+bun audit --prod --audit-level=high
+docker build -t ovh-ikvm-mcp:ci .
+bash scripts/check-container.sh
 ```
+
+The test suite uses loopback HTTP and WebSocket servers. It requires no OVH account. The coverage gate checks 90% of lines and 70% of functions in measured source files. Add assertions for decoded pixels and failure cases when changing a protocol. The [live test](TROUBLESHOOTING.md#live-testing) is a separate manual operation.
 
 ## Development Workflow
 

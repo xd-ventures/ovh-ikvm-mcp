@@ -51,10 +51,13 @@ export interface MockBmcServerOptions {
 	cookieInJs?: boolean;
 	/** If true, reject KVM session validation */
 	rejectValidation?: boolean;
+	/** Simulate a transient firmware login page returned with HTTP 200. */
+	invalidFirstDecoder?: boolean;
 }
 
 export class MockBmcServer {
 	private server: BunServer | null = null;
+	private decoderRequests = 0;
 	private readonly options: MockBmcServerOptions;
 	readonly width: number;
 	readonly height: number;
@@ -69,6 +72,7 @@ export class MockBmcServer {
 		const self = this;
 
 		this.server = Bun.serve({
+			hostname: "127.0.0.1",
 			port: this.options.port ?? 0,
 			fetch(req, server) {
 				return self.handleRequest(req, server);
@@ -105,6 +109,12 @@ export class MockBmcServer {
 		const url = new URL(req.url);
 
 		if (url.pathname === "/kvm") {
+			if (
+				req.headers.get("cookie") !==
+					`QSESSIONID=${this.options.sessionCookie ?? "test-session-id-12345"}` ||
+				req.headers.get("origin") !== url.origin
+			)
+				return new Response(null, { status: 403 });
 			if (server.upgrade(req)) return undefined;
 			return new Response("WebSocket upgrade failed", { status: 400 });
 		}
@@ -173,6 +183,10 @@ window.location.href = "/viewer.html";
 		if (!cookieHeader.includes(`QSESSIONID=${expectedCookie}`)) {
 			return new Response("Unauthorized", { status: 401 });
 		}
+		this.decoderRequests++;
+		if (this.options.invalidFirstDecoder && this.decoderRequests === 1) {
+			return new Response("<html>Session expired</html>");
+		}
 		return new Response(MOCK_DECODER_JS, {
 			headers: { "Content-Type": "application/javascript" },
 		});
@@ -200,9 +214,16 @@ window.location.href = "/viewer.html";
 			switch (type) {
 				case IVTP.CMD_CONNECTION_COMPLETE_PKT:
 					break;
-				case IVTP.CMD_VALIDATE_VIDEO_SESSION:
-					this.sendValidationResponse(ws);
+				case IVTP.CMD_VALIDATE_VIDEO_SESSION: {
+					const token = Buffer.from(data.subarray(offset - pktsize + 1, offset - pktsize + 130))
+						.toString()
+						.split("\0")[0];
+					this.sendValidationResponse(
+						ws,
+						token === (this.options.kvmToken ?? "mock-kvm-token-xyz"),
+					);
 					break;
+				}
 				case IVTP.CMD_RESUME_REDIRECTION:
 					break;
 				case IVTP.CMD_POWER_STATUS:
@@ -217,8 +238,8 @@ window.location.href = "/viewer.html";
 		}
 	}
 
-	private sendValidationResponse(ws: ServerWebSocket): void {
-		const reject = this.options.rejectValidation ?? false;
+	private sendValidationResponse(ws: ServerWebSocket, valid: boolean): void {
+		const reject = !valid || this.options.rejectValidation;
 		const buf = new ArrayBuffer(IVTP.HDR_SIZE + 2);
 		const view = new DataView(buf);
 		view.setUint16(0, IVTP.CMD_VALIDATED_VIDEO_SESSION, true);
@@ -260,9 +281,7 @@ window.location.href = "/viewer.html";
 	 * Build a minimal AST2500-format video packet:
 	 * fragment(2) + header(86) + compressed_data(8)
 	 *
-	 * The compressed data is a single FRAME_END tile code (0x09 in top 4 bits),
-	 * which tells the decoder "no tiles to update" — producing a black image.
-	 * This is sufficient for testing the full pipeline.
+	 * Test payload contains an end marker followed by the expected RGBA color.
 	 */
 	private buildAst2500VideoPacket(): Uint8Array {
 		const { width, height } = this;
@@ -298,18 +317,9 @@ window.location.href = "/viewer.html";
 		dv.setUint8(hdrOff + 55, 0); // Mode420 (YUV444)
 		dv.setUint32(hdrOff + 69, COMPRESSED_SIZE, true); // CompressData.CompressSize
 
-		// Compressed data (8 bytes at offset 88)
-		// FRAME_END code = 0x09 in top 4 bits of first Int32.
-		// On little-endian, Int32 value 0x90000000 is stored as bytes: 00 00 00 90
 		const dataOff = FRAG_SIZE + HEADER_LEN;
-		dv.setInt32(dataOff, 0x90000000, false); // big-endian write = native Int32 0x90000000
-		// Wait, no. The decoder reads m_RecvBuffer[0] as native Int32.
-		// new Int32Array(buffer)[0] on LE platform reads bytes [0..3] as LE int32.
-		// We want Int32Array[0] = 0x90000000
-		// In LE bytes: 00 00 00 90
-		dv.setInt32(dataOff, -1879048192, true); // 0x90000000 as signed int32 in LE
-		dv.setInt32(dataOff + 4, 0, true); // nextData = 0
-
+		dv.setUint32(dataOff, 0x90000000, true);
+		packet.set([...(this.options.fillColor ?? [16, 32, 64]), 255], dataOff + 4);
 		return packet;
 	}
 }
@@ -318,8 +328,7 @@ window.location.href = "/viewer.html";
  * Minimal mock decoder JS that mimics the AMI AST2500 decoder interface.
  *
  * Uses `delete` on a variable to test non-strict mode compatibility
- * (the real decoder does this). The decode() method is a no-op that
- * produces a black image — sufficient for testing the full pipeline.
+ * (the real decoder does this). The fixture reads color from the received frame.
  */
 const MOCK_DECODER_JS = `
 var temp = 1;
@@ -336,6 +345,8 @@ Decoder.prototype.setImageBuffer = function(imageBuffer) {
 };
 
 Decoder.prototype.decode = function(header, buffer) {
-	// No-op: produces a black image (all zeros in the image buffer)
+	if (header.SourceModeInfo.X !== this.imageBuffer.width || header.CompressData.CompressSize !== 8 ||
+     (buffer[0] >>> 0) !== 0x90000000) throw Error("Invalid test frame");
+ new Uint32Array(this.m_decodeBuf.buffer).fill(buffer[1]);
 };
 `;

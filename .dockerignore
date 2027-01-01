@@ -3,7 +3,10 @@
 .claude/
 .env
 .env.*
-!.env.example
+.envrc
+.aws/
+.agents/
+.codex/
 node_modules/
 test/
 scripts/

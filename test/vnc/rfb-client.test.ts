@@ -85,7 +85,6 @@ describe("RfbClient with VNC auth", () => {
 			width: 100,
 			height: 100,
 			security: "vnc-auth",
-			password: "testpass",
 			fillColor: [0, 255, 0], // green
 		});
 		wsUrl = server.start();
@@ -110,6 +109,15 @@ describe("RfbClient with VNC auth", () => {
 		client.disconnect();
 	});
 
+	it("rejects an incorrect password", async () => {
+		const client = new RfbClient(wsUrl, { password: "invalid", readTimeout: 200 });
+		try {
+			await expect(client.connect()).rejects.toThrow("Authentication failed");
+		} finally {
+			client.disconnect();
+		}
+	});
+
 	it("should throw when no password provided for auth server", async () => {
 		const client = new RfbClient(wsUrl);
 
@@ -117,4 +125,89 @@ describe("RfbClient with VNC auth", () => {
 			"Server requires VNC authentication but no password provided",
 		);
 	});
+});
+
+it.each(["003", "007", "008"])(
+	"supports RFB 3.%s with and without VNC authentication",
+	async (version) => {
+		for (const security of ["none", "vnc-auth"] as const) {
+			const server = new TestVncServer({
+				width: 8,
+				height: 8,
+				rfbVersion: `RFB 003.${version}\n`,
+				security,
+			});
+			const client = new RfbClient(server.start(), {
+				password: security === "none" ? undefined : "testpass",
+				readTimeout: 500,
+			});
+			try {
+				expect((await client.connect()).width).toBe(8);
+			} finally {
+				client.disconnect();
+				server.stop();
+			}
+		}
+	},
+);
+
+it("rejects unreasonable framebuffer dimensions before allocating", async () => {
+	const server = new TestVncServer({ width: 4097, height: 1 });
+	const client = new RfbClient(server.start());
+	try {
+		await expect(client.connect()).rejects.toThrow("dimensions");
+	} finally {
+		client.disconnect();
+		server.stop();
+	}
+});
+
+it("does not negotiate unauthenticated access for a configured password", async () => {
+	const server = new TestVncServer({ width: 2, height: 2 });
+	const client = new RfbClient(server.start(), { password: "required" });
+	try {
+		await expect(client.connect()).rejects.toThrow("authentication");
+	} finally {
+		client.disconnect();
+		server.stop();
+	}
+});
+
+it("cancels a pending connection", async () => {
+	const client = new RfbClient("ws://localhost:1", { signal: AbortSignal.abort() });
+	await expect(client.connect()).rejects.toThrow(/abort/i);
+});
+
+it("skips colour map, bell and clipboard messages before consuming a frame", async () => {
+	const server = new TestVncServer({
+		width: 8,
+		height: 8,
+		beforeUpdate: Uint8Array.from([
+			1, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 3, 2, 3, 0, 0, 0, 0, 0, 0, 3, 97, 98, 99,
+		]),
+	});
+	const client = new RfbClient(server.start());
+	try {
+		await client.connect();
+		const frame = await client.capture();
+		expect([...frame.pixels.subarray(0, 4)]).toEqual([0, 128, 255, 255]);
+	} finally {
+		client.disconnect();
+		server.stop();
+	}
+});
+it("rejects a rectangle outside the negotiated screen", async () => {
+	const server = new TestVncServer({
+		width: 8,
+		height: 8,
+		beforeUpdate: Uint8Array.from([0, 0, 0, 1, 0, 7, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0]),
+	});
+	const client = new RfbClient(server.start());
+	try {
+		await client.connect();
+		await expect(client.capture()).rejects.toThrow("Invalid VNC rectangle");
+	} finally {
+		client.disconnect();
+		server.stop();
+	}
 });
