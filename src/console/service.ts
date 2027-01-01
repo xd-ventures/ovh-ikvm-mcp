@@ -66,7 +66,8 @@ export function createConsoleService(
 	provider: Provider,
 	{ maxCaptures = 4, timeoutMs = 180_000, decodeTimeout }: ConsoleServiceOptions = {},
 ): ConsoleService {
-	// The decoder is killed at its budget plus startup time, which must end before the deadline.
+	// Reject budgets that could never run out. The deadline also covers the OVH grant, the BMC
+	// login and the first frame, so it can still end a decode first.
 	if (
 		decodeTimeout !== undefined &&
 		!(
