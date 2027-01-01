@@ -41,9 +41,9 @@ Every feature is developed iteratively:
 2. **Develop on the branch** using BDD (write test → implement → refactor). Make conventional commits:
    - `feat:`, `fix:`, `test:`, `chore:`, `docs:`
 
-3. **Verify before PR** — all three must pass:
+3. **Verify before PR** — run the same checks as CI, including the `bunfig.toml` coverage thresholds:
    ```bash
-   bun run typecheck && bun run lint && bun test
+   bun run typecheck && bun run lint && bun test --no-env-file --coverage
    ```
 
 4. **Push and create a PR** via `gh`:
@@ -120,9 +120,13 @@ describe("feature", () => {
 ## Key Files
 
 - `src/kvm/screenshot.ts` — AMI KVM screenshot: IVTP WebSocket → AST2500 decode → PNG
+- `src/kvm/ivtp.ts` — IVTP packet framing and AST2500 video frame assembly
+- `src/kvm/decoder.ts` — decoder child processes: per-core slots, frame-sized budget, kill on timeout or shutdown
 - `src/kvm/bmc-session.ts` — BMC session establishment (cookie + CSRF + KVM token)
 - `src/console/optimize.ts` — LLM vision optimization (upscale + brightness boost)
+- `src/console/types.ts` — `ConsoleAccess` contract between providers and console drivers
 - `src/console/service.ts` — driver selection, deadlines and per-server capture limits
+- `src/shared/errors.ts` — `ConsoleError`, the only error text allowed across the MCP boundary
 - `src/mcp/http.ts` — loopback binding, auth and session management
 - `src/kvm/decoder-worker.ts` — isolated QuickJS execution
 - `src/kvm/decoder-fetcher.ts` — Runtime fetcher for AST2500 decoder from BMC (replaces vendored copy)
@@ -136,3 +140,5 @@ describe("feature", () => {
 
 - **LLM vision needs post-processing**: Raw BMC screenshots (800x600, dark) render as tiny thumbnails in Claude's vision. A 2x nearest-neighbor upscale + 3x brightness boost makes text perfectly readable. Always optimize by default; offer `raw` flag for debugging.
 - **AST2500 decoder is non-strict JS**: The BMC's `decode_worker.js` uses `delete` on variables and other non-strict patterns. The BMC supplies `/libs/kvm/ast/decode_worker.js`. Execute it only in the QuickJS guest. Live tests require `bun run test:live` and an explicit `OVH_TEST_SERVER_ID`.
+- **The firmware decoder is a Web Worker script**: `decode_worker.js` uses `self`, `postMessage` and `addEventListener` at its top level. The QuickJS guest provides inert versions of these globals (an exception report through `postMessage` fails the decode), and test fixtures must keep the firmware's worker scaffolding.
+- **QuickJS is about 45x slower than a JIT**: a 1080p frame takes 9-30 s to decode, so the decode budget scales with pixel count (`decodeBudget`) instead of using a fixed timeout. Slow hosts can set `KVM_DECODE_TIMEOUT_MS`.
