@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { fileURLToPath } from "node:url";
 import {
 	type DecodeJob,
 	DecoderError,
@@ -82,13 +83,20 @@ async function stageOf(failing: DecodeJob): Promise<DecodeStage> {
 	return (error as DecoderError).stage;
 }
 
-/** Decoder processes that are still alive. Only Linux exposes /proc. */
+const WORKER = fileURLToPath(new URL("../../src/kvm/decoder-worker.ts", import.meta.url));
+
+/**
+ * Decoder processes of this test run that are still alive. Only Linux exposes /proc. Other
+ * processes that mention the worker, such as an editor or another test run, do not count.
+ */
 function decoderProcesses(): string[] {
 	if (process.platform !== "linux") return [];
 	return readdirSync("/proc").filter((pid) => {
 		try {
 			return (
-				/^\d+$/.test(pid) && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("decoder-worker")
+				/^\d+$/.test(pid) &&
+				readFileSync(`/proc/${pid}/status`, "utf8").includes(`\nPPid:\t${process.pid}\n`) &&
+				readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes(WORKER)
 			);
 		} catch {
 			return false;
