@@ -71,7 +71,7 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 
 3. Verify all checks pass:
    ```bash
-   bun run typecheck && bun run lint && bun test
+   bun run typecheck && bun run lint && bun test --no-env-file --coverage
    ```
 
 4. Push and open a PR:

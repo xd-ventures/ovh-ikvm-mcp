@@ -33,8 +33,8 @@ export class DecoderError extends ConsoleError {
 const BASE_BUDGET_MS = 2_000;
 const BUDGET_MS_PER_PIXEL = 0.02;
 const MAX_BUDGET_MS = 60_000;
-// Process startup and the frame transfer happen before the guest budget starts.
-const STARTUP_MS = 2_000;
+/** Process startup and the frame transfer happen before the guest budget starts. */
+export const DECODER_STARTUP_MS = 2_000;
 
 /** Execution budget for one frame, about 43 s at 1920 x 1080 and at most 60 s. */
 export function decodeBudget(width: number, height: number): number {
@@ -75,6 +75,14 @@ class Slots {
 
 const slots = new Slots(availableParallelism());
 const WORKER = fileURLToPath(new URL("./decoder-worker.ts", import.meta.url));
+/** Cancels each running decoder. Bun does not kill child processes when the server exits. */
+const running = new Set<() => void>();
+
+/** Kill every running decoder process, for example before the server exits. */
+export function stopDecoders(): void {
+	for (const cancel of running) cancel();
+	running.clear();
+}
 
 /**
  * Decode in a disposable child process. Only its QuickJS guest runs firmware code. The process is
@@ -123,8 +131,9 @@ async function runDecoder(
 		child.kill("SIGKILL");
 	};
 	const cancel = (): void => stop("cancelled");
-	const timer = setTimeout(() => stop("interrupted"), timeoutMs + STARTUP_MS);
+	const timer = setTimeout(() => stop("interrupted"), timeoutMs + DECODER_STARTUP_MS);
 	signal?.addEventListener("abort", cancel, { once: true });
+	running.add(cancel);
 	try {
 		const [pixels, code] = await Promise.all([
 			readPixels(child.stdout, width * height * 4),
@@ -137,6 +146,7 @@ async function runDecoder(
 	} finally {
 		clearTimeout(timer);
 		signal?.removeEventListener("abort", cancel);
+		running.delete(cancel);
 		// Release the slot only after the process is gone.
 		child.kill("SIGKILL");
 		await child.exited;

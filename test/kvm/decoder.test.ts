@@ -4,12 +4,14 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { fileURLToPath } from "node:url";
 import {
 	type DecodeJob,
 	DecoderError,
 	type DecodeStage,
 	decodeBudget,
 	decodePixels,
+	stopDecoders,
 } from "../../src/kvm/decoder.js";
 
 const decoder = `
@@ -81,13 +83,20 @@ async function stageOf(failing: DecodeJob): Promise<DecodeStage> {
 	return (error as DecoderError).stage;
 }
 
-/** Decoder processes that are still alive. Only Linux exposes /proc. */
+const WORKER = fileURLToPath(new URL("../../src/kvm/decoder-worker.ts", import.meta.url));
+
+/**
+ * Decoder processes of this test run that are still alive. Only Linux exposes /proc. Other
+ * processes that mention the worker, such as an editor or another test run, do not count.
+ */
 function decoderProcesses(): string[] {
 	if (process.platform !== "linux") return [];
 	return readdirSync("/proc").filter((pid) => {
 		try {
 			return (
-				/^\d+$/.test(pid) && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("decoder-worker")
+				/^\d+$/.test(pid) &&
+				readFileSync(`/proc/${pid}/status`, "utf8").includes(`\nPPid:\t${process.pid}\n`) &&
+				readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes(WORKER)
 			);
 		} catch {
 			return false;
@@ -187,15 +196,28 @@ describe("isolated AST2500 decoder", () => {
 			expect(
 				await stageOf({ ...job, source, compressed: new ArrayBuffer(4), timeoutMs: 100 }),
 			).toBe("interrupted");
-			// A surviving worker thread would keep a core busy for many minutes.
-			const before = process.cpuUsage();
-			await Bun.sleep(500);
-			const { user, system } = process.cpuUsage(before);
-			expect(user + system).toBeLessThan(200_000);
+			// A surviving decoder process would keep a core busy for many minutes. Only Linux exposes it.
+			expect(decoderProcesses()).toEqual([]);
 		} finally {
 			log.mockRestore();
 		}
 	}, 10_000);
+
+	it("kills running decoder processes on shutdown", async () => {
+		const task = decodePixels({
+			...job,
+			source: "while(true) {}",
+			compressed: new ArrayBuffer(4),
+			timeoutMs: 30_000,
+		});
+		const started = performance.now();
+		do await Bun.sleep(10);
+		while (process.platform === "linux" && decoderProcesses().length === 0);
+		stopDecoders();
+		await expect(task).rejects.toThrow("cancelled");
+		expect(decoderProcesses()).toEqual([]);
+		expect(performance.now() - started).toBeLessThan(5_000);
+	});
 
 	it("runs one decoder per CPU core and cancels a decode that is still waiting", async () => {
 		const busy = new AbortController();

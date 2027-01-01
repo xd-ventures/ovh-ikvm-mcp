@@ -222,7 +222,7 @@ The driver downloads the script from the viewer origin and runs it in [a QuickJS
 | --- | --- |
 | `load` | The script did not define a decoder. A login page can cause this, so the next capture downloads the script again. |
 | `decode` | The decoder threw or reported an exception for this frame. The firmware catches its own errors, so this can include running out of memory. |
-| `interrupted` | The execution budget expired. The budget is 2 seconds plus 0.02 ms per pixel, up to 60 seconds. |
+| `interrupted` | The execution budget expired. The budget is 2 seconds plus 0.02 ms per pixel, up to 60 seconds. On a slow host, set `KVM_DECODE_TIMEOUT_MS` to a fixed budget, for example `90000`. The 180-second console deadline covers the whole capture: OVH grant polling, which can take up to two minutes, the BMC login, the first frame, the decoder download and the decode. The server rejects 178000 or more because such a budget could never finish. Stay well below that, at most `120000`. If the overall deadline runs out first, the client gets `Console capture timed out` and stderr has no decoder line. |
 | `memory` | The decoder exceeded the memory limit. |
 | `output` | The decoder did not return a complete frame. |
 | `process` | The decoder process could not start or exited unexpectedly. |
