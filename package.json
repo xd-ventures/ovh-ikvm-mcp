@@ -18,7 +18,7 @@
 	"license": "Apache-2.0",
 	"dependencies": {
 		"@modelcontextprotocol/sdk": "^1.32.3",
-		"pngjs": "^7.0.0",
+		"pngjs": "^8.0.0",
 		"quickjs-emscripten": "^0.32.0",
 		"zod": "^4.6.7"
 	},
